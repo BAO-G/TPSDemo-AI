@@ -22,6 +22,21 @@ public class PlayerIdentity : MonoBehaviour
     /// <summary>噪音发射器（同物体缓存，敌人听觉查询用）</summary>
     public PlayerNoiseEmitter NoiseEmitter { get; private set; }
 
+    /// <summary>
+    /// 是否本地玩家（联机 M1：由 PlayerNetworkSetup 按 IsOwner 设置）。
+    /// 默认 true 兼容非联网场景；远程副本在 OnNetworkSpawn 立即置 false。
+    /// HUD/暂停菜单只认本地玩家。
+    /// </summary>
+    public bool IsLocalPlayer { get; private set; } = true;
+
+    /// <summary>网络层确定归属后调用：更新本地标记并通知注册表（触发 HUD/菜单重新绑定）</summary>
+    public void SetLocalPlayer(bool isLocal)
+    {
+        IsLocalPlayer = isLocal;
+        if (PlayerRegistry.Instance != null)
+            PlayerRegistry.Instance.NotifyPlayerChanged(this);
+    }
+
     /// <summary>是否存活（无血量组件视为存活，防御性）</summary>
     public bool IsAlive => Health == null || Health.CurrentHealth > 0f;
 

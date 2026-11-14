@@ -1671,10 +1671,64 @@ Play 验证时发现进入 Play 约 1 分钟后 `GameManager.State` 已是 `Game
 
 ---
 
+## 联机 M1：会话与移动同步（2026-11-14 晚）
+
+> **实施基准**：[MULTIPLAYER_PLAN.md](MULTIPLAYER_PLAN.md) v1.2 M1 节 | **分支**：`feature/multiplayer`
+> **目标**：两个客户端进同一会话、互见移动/视角/动画。**安全前置**：全程只走 127.0.0.1 回环，不做任何公网/云服务。
+
+### 架构落地
+
+| 模块 | 实现 |
+|------|------|
+| 传输与会话 | `NetworkSessionManager`（NetworkManager + UnityTransport）：Host / Join(IP) / Leave；**监听地址默认 127.0.0.1**，仅勾选 LAN mode 才绑定 0.0.0.0；不做 UPnP/端口映射/内网穿透 |
+| 玩家生成 | 场景玩家已转为 `Assets/Prefabs/Player_Network.prefab`，由 NGO 为每个连接客户端生成（Host 与 Client 同一路径，D16）；场景内不再放玩家 |
+| 客户端权威移动 | `ClientNetworkTransform`（继承 NetworkTransform，`OnIsServerAuthoritative()=false`，NGO 1.x 标准做法） |
+| 身份装配 | `PlayerNetworkSetup`（NetworkBehaviour）：OnNetworkSpawn 按 IsOwner 设置 PlayerId/IsLocalPlayer；本地玩家重绑 TPSCamera（Cinemachine 3.x `Target.TrackingTarget`），远程副本禁用输入与操控脚本 |
+| 动画同步 | `NetworkPlayerAnimator`：拥有者每帧采样 Speed/ForwardSpeed/StrafeSpeed/AnimSpeed/IsRun/Grounded 写入 Owner 权限 NetworkVariable，远端回写 Animator（触发型动画留 M2） |
+| 相机重绑 | 玩家出生时把场景 TPSCamera 的 TrackingTarget 指向自己的 CameraTarget 子物体、LookAt 指向本体 |
+| 暂停兼容 | `GameManager.SetScriptsEnabled` 增加"按类型在本地玩家（含子物体）解析"路径——场景引用在预制体化后失效；暂停/恢复验证通过 |
+| 波次玩家来源 | `EnemyWaveGenerator` 改 `ResolvePlayerThrower()`：优先注册表本地玩家 → 首个登记玩家 → 旧序列化引用 |
+| HUD/暂停绑定 | `PlayerRegistry.LocalPlayer`（IsLocalPlayer）+ `PlayerChanged` 事件；UIManager 未绑定时每帧重试，只绑本地玩家 |
+| AI 门控（M3 前的过渡） | 纯客户端禁用 WaveSystem/Enemies，避免双端各刷一套敌人 |
+| 自动化测试 | 构建版命令行：`-host` / `-join <ip>` / `-lan` / `-port <n>` / `-probe`（探针每 2 秒输出玩家位置/动画参数/AI 门控）；MainMenu 的 `CommandLineAutoStart` 带参数时直接进游戏场景 |
+
+### 验证记录（编辑器 Host + 独立构建 Join 127.0.0.1）
+
+| 检查点 | 结果 |
+|--------|------|
+| 编译 | 0 错 0 警 ✅ |
+| 构建 | StandaloneWindows64 成功（223.62 MB，0 error / 10 warning 均为 liltoon 预处理既有项）✅ |
+| 会话建立 | Host `ConnectedClientsIds={0,1}`，客户端日志 `Connected clientId=1 server=False` ✅ |
+| 玩家生成 | 两端各 1 个 Player_Network(Clone)；Host 侧 IsOwner=true(0) / false(1)，PlayerId 正确 ✅ |
+| 移动同步 | Host 玩家传送 5m：客户端远程头像位置与 Host 本体**完全一致**（5.60,-0.03,-15.00）；反向亦一致 ✅ |
+| 动画同步 | Host 设 Speed=3 → 客户端远程头像 animSpeed=3.00 ✅ |
+| AI 门控 | 客户端 `waveActive=False`（Host 侧波次正常）✅ |
+| 暂停链路 | Pause：timeScale=0 且本地 PlayerController 禁用；Resume 全部还原 ✅ |
+| HUD/相机 | UIManager 绑定本地玩家、TPSCamera 追踪 CameraTarget、HUD 数值正常 ✅ |
+| 截图 | `Assets/Screenshots/M1_two_players.png`（双人同屏 + 网络面板） |
+
+### 坑（M1 新增，务必记住）
+
+| # | 现象 | 根因与修法 |
+|---|------|-----------|
+| 86 | `StartHost` 报 "No transport has been selected!" | NGO 的 `NetworkConfig.NetworkTransport` 是序列化引用，**代码创建组件时为空**，不会自动拾取同物体 UnityTransport。必须在 Awake 里显式 `NetworkConfig.NetworkTransport = transport` |
+| 87 | 日志刷 `NetworkPrefab has a duplicate GlobalObjectIdHash` | `PlayerPrefab` 赋值后 NGO 会自动把它计入网络预制体表，再调 `AddNetworkPrefab` 就重复注册并被移除。**只赋 PlayerPrefab，不要手动 Add** |
+| 88 | 构建版 `-probe` 不生效 | 命令行参数解析遇到 `-join` 立即 `return`，后面的 `-probe` 没被读到。**分两遍解析：先读全部开关，再执行连接动作** |
+| 89 | 玩家转预制体后场景引用静默失效 | 玩家预制体不能持有场景引用：`TPSCamera` 目标、`EnemyWaveGenerator.grenadeThrower`、`GameManager.disableOnPause` 清单全部变 null。修法：运行时解析（相机动绑 / 注册表取玩家 / 按类型禁脚本），不得依赖序列化场景引用 |
+
+### 已知限制（排期在后续阶段）
+
+- 远程玩家的射击/换弹/受击/死亡**触发型动画**未同步（M2 与武器同步一起做）；当前只同步移动类参数
+- 敌人没有 NetworkObject，客户端看不到敌人（客户端已门控关闭 AI）；敌人服务器独占 + 多目标感知属 M3
+- 重开/返回主菜单在联机会话下未处理；主机掉线即会话结束（M4 流程与 UX）
+- 主机与客户端均在本地判定自身 GameOver（per-player death 属 M4 D15 范围）
+
+---
+
 ## 下一阶段
 
 > **联机改造已立项（2026-11-14）**：项目方向变更为联网多人（学习目的），规划基准迁移至 [MULTIPLAYER_PLAN.md](MULTIPLAYER_PLAN.md) v1.2（D14 ListenServer+NGO+**Unity Transport 直连**——原 Relay/Lobby 已于当日晚因国内访问不确定性修订放弃 / D15 击倒可救 / D16 单机=1人房间 / D17 六人上限），开发分支 `feature/multiplayer`。单机阶段 4A~4F、阶段5、阶段6 已全部完成；4B 音效因 fal.ai Key 未配置长期挂起。
-> 联机执行顺序：**M0 解耦地基（2026-11-14 完成）** → **M1 会话与移动**（NGO/UTP 直连：本机双实例+局域网 IP、NetworkManager、玩家 NetworkObject 预制体、移动同步）→ **M2 战斗同步** → **M3 AI 与波次多人化** → **M4 流程与 UX（含 D15 倒地救援）** → **M5 强化收官**。
+> 联机执行顺序：**M0 解耦地基（2026-11-14 完成）** → **M1 会话与移动（2026-11-14 完成）** → **M2 战斗同步**（射击 ServerRpc + 服务器结算 + 血量/弹药 NetworkVariable + 触发型动画同步 + 快照结构）→ **M3 AI 与波次多人化** → **M4 流程与 UX（含 D15 倒地救援）** → **M5 强化收官**。
 
 > **历史规划基准**：[DEVELOPMENT_PLAN.md](file:///k:/Unity/UnityProject/AI%20Test/Assets/DEVELOPMENT_PLAN.md)（2026-09-06 创建）——总规划（D1~D17）、差距分析、接口定义、测试策略。
 > **阶段5 实施基准（2026-09-30 已确认）**：[PHASE5_PLAN.md](file:///k:/Unity/UnityProject/AI%20Test/Assets/PHASE5_PLAN.md)——决策 D5~D7、WaveConfig 数据设计、S1~S6 实施步骤。

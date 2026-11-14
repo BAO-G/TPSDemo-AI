@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using UnityEngine;
 
@@ -17,6 +18,27 @@ public class PlayerRegistry : MonoBehaviour
 
     /// <summary>已登记玩家（只读视图）。遍历期间请勿登记/注销</summary>
     public IReadOnlyList<PlayerIdentity> Players => _players;
+
+    /// <summary>玩家登记或本地归属变化时通知（UIManager 等据此重新绑定，M1）</summary>
+    public event Action<PlayerIdentity> PlayerChanged;
+
+    /// <summary>
+    /// 本地玩家（联机 M1）：优先返回 IsLocalPlayer=true 的玩家；
+    /// 尚未标记时返回 null，调用方应等待下一次通知或重试。
+    /// </summary>
+    public PlayerIdentity LocalPlayer
+    {
+        get
+        {
+            foreach (var p in _players)
+                if (p != null && p.IsLocalPlayer)
+                    return p;
+            return null;
+        }
+    }
+
+    /// <summary>本地归属变化通知（PlayerIdentity.SetLocalPlayer 调用）</summary>
+    public void NotifyPlayerChanged(PlayerIdentity player) => PlayerChanged?.Invoke(player);
 
     private void Awake()
     {
@@ -51,6 +73,7 @@ public class PlayerRegistry : MonoBehaviour
         if (player == null || _players.Contains(player))
             return;
         _players.Add(player);
+        PlayerChanged?.Invoke(player);
     }
 
     /// <summary>注销玩家（OnDisable 配对调用）</summary>

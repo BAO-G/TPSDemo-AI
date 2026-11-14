@@ -114,8 +114,10 @@ public class EnemyWaveGenerator : MonoBehaviour
         if (GameManager.Instance != null)
             GameManager.Instance.SetCurrentWave(CurrentWaveNumber);
         GameEvents.RaiseWaveStarted(CurrentWaveNumber);
-        if (restockGrenadePerWave && grenadeThrower != null)
-            grenadeThrower.AddGrenades(1);
+        // M1：玩家来源改注册表解析（运行时网络生成，序列化引用失效）
+        var thrower = ResolvePlayerThrower();
+        if (restockGrenadePerWave && thrower != null)
+            thrower.AddGrenades(1);
 
         _phase = WavePhase.Spawning;
     }
@@ -136,8 +138,10 @@ public class EnemyWaveGenerator : MonoBehaviour
         {
             // 坑 67：初始目标是无 Start 重置的运行时字段，Instantiate 后直赋安全
             // D8：注入玩家出生时刻位置为 Hunt 目标（S1 过渡语义下行为等价旧 huntPlayer）
-            enemy.SetInitialHuntTarget(grenadeThrower != null
-                ? grenadeThrower.transform.position
+            // M1：玩家来源改注册表解析（运行时网络生成，序列化引用失效）
+            var thrower = ResolvePlayerThrower();
+            enemy.SetInitialHuntTarget(thrower != null
+                ? thrower.transform.position
                 : transform.position);
             _aliveEnemies.Add(enemy);
         }
@@ -151,10 +155,12 @@ public class EnemyWaveGenerator : MonoBehaviour
     /// <summary>选出生点：距玩家 > minSpawnDistance 的点随机；无满足则取最远；SamplePosition 贴合 NavMesh</summary>
     private Vector3 PickSpawnPosition()
     {
-        if (grenadeThrower == null)
+        // M1：玩家来源改注册表解析（运行时网络生成，序列化引用失效）
+        var thrower = ResolvePlayerThrower();
+        if (thrower == null)
             return transform.position;
 
-        Vector3 playerPos = grenadeThrower.transform.position;
+        Vector3 playerPos = thrower.transform.position;
         Transform farthest = null;
         float farthestDist = -1f;
         List<Transform> candidates = new List<Transform>();
@@ -179,6 +185,27 @@ public class EnemyWaveGenerator : MonoBehaviour
         if (NavMesh.SamplePosition(pos, out NavMeshHit hit, spawnSampleRadius, NavMesh.AllAreas))
             pos = hit.position;
         return pos;
+    }
+
+    /// <summary>
+    /// M1：解析玩家手雷组件（兼作玩家位置来源）。优先注册表本地玩家，退回首个登记玩家，
+    /// 最后回退旧序列化引用（兼容玩家仍是场景物体的旧场景）。
+    /// </summary>
+    private GrenadeThrower ResolvePlayerThrower()
+    {
+        var registry = PlayerRegistry.Instance;
+        if (registry != null)
+        {
+            var player = registry.LocalPlayer;
+            if (player == null && registry.Players.Count > 0)
+                player = registry.Players[0];
+            if (player != null)
+            {
+                var thrower = player.GetComponent<GrenadeThrower>();
+                if (thrower != null) return thrower;
+            }
+        }
+        return grenadeThrower;
     }
 
     /// <summary>波清空：广播 WaveCleared；末波 → Victory（D5），否则进入波间倒计时</summary>

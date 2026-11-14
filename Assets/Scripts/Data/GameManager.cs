@@ -130,13 +130,38 @@ public class GameManager : MonoBehaviour
         Cursor.visible = false;
     }
 
+    /// <summary>
+    /// 玩家操控类脚本类型清单（M1）：玩家改为运行时网络生成后，场景序列化引用失效，
+    /// 暂停/结算改为按类型在本地玩家（含子物体）上解析。
+    /// </summary>
+    private static readonly System.Type[] PlayerControlScriptTypes =
+    {
+        typeof(PlayerController), typeof(PlayerADSController), typeof(PlayerCoverController),
+        typeof(WeaponManager), typeof(GrenadeThrower), typeof(PlayerIKController),
+        typeof(WeaponSway), typeof(HeadBob)
+    };
+
     /// <summary>批量禁用/恢复玩家操控脚本（暂停与死亡/胜利结算共用）</summary>
     public void SetScriptsEnabled(bool enabled)
     {
-        if (disableOnPause == null) return;
-        foreach (var comp in disableOnPause)
-            if (comp != null)
-                comp.enabled = enabled;
+        // 兼容：场景里非玩家的序列化引用（旧场景手工拖入的其他脚本）
+        if (disableOnPause != null)
+        {
+            foreach (var comp in disableOnPause)
+                if (comp != null)
+                    comp.enabled = enabled;
+        }
+
+        // M1：按类型解析本地玩家上的操控脚本（远程副本不参与，避免误启用他人实例）
+        var registry = PlayerRegistry.Instance;
+        var local = registry != null ? registry.LocalPlayer : null;
+        if (local == null) return;
+        foreach (var type in PlayerControlScriptTypes)
+        {
+            foreach (var comp in local.GetComponentsInChildren(type, true))
+                if (comp is Behaviour behaviour)
+                    behaviour.enabled = enabled;
+        }
     }
 
     /// <summary>重玩：重载游戏场景，状态随场景重载全清（订阅者随对象销毁退订）</summary>

@@ -52,9 +52,10 @@ public class UIManager : MonoBehaviour
         if (_bound) return;
 
         var registry = PlayerRegistry.Instance;
-        if (registry == null || registry.Players.Count == 0) return;
+        if (registry == null) return;
 
-        var player = registry.Players[0];
+        // M1：只绑本地玩家（联机后注册表里还有远程玩家的副本，取错会把 HUD 绑到别人身上）
+        var player = registry.LocalPlayer;
         if (player == null) return;
         _bound = true;
 
@@ -107,6 +108,10 @@ public class UIManager : MonoBehaviour
 
     private void Update()
     {
+        // M1：玩家改为运行时网络生成，Awake/Start 时可能还不存在——未绑定时每帧重试（绑定后只看布尔值，开销可忽略）
+        if (!_bound)
+            TryBindLocalPlayer();
+
         // 兜底刷新血条
         if (_playerHealth != null && Time.frameCount % 12 == 0)
             UpdateHealthBar(_playerHealth.CurrentHealth, _playerHealth.maxHealth);
