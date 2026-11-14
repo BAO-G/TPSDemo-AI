@@ -83,6 +83,7 @@ public class EnemyBase : MonoBehaviour
     private Vector3 _searchDestination;    // 当前轮搜索落点（环带上随机取点吸附 NavMesh）
     private Vector3 _searchCenter;         // 搜索中心：丢失视线/开波到达/新声源搬迁时确立，扩展环围绕它外扩
     private float _searchRing;             // 当前扩展环半径（0=首圈贴情报点）
+    private int _lastAttackerId = -1;      // 最后攻击者 PlayerId（M0：击杀归属，-1=未知）
 
     // ===== S4 交战距离纪律（每敌随机，运行时生成无注入问题）=====
     private float _preferredEngage;        // 本敌偏好交战距离
@@ -126,13 +127,9 @@ public class EnemyBase : MonoBehaviour
         // 初始化为负值，避免首帧攻击要等 1 秒冷却
         _lastAttackTime = -attackCooldown;
 
-        // 玩家查找依赖 "Player" Tag，主流程会给玩家设置该 Tag
-        var player = GameObject.FindWithTag("Player");
-        if (player != null)
-        {
-            _playerTransform = player.transform;
-            _playerHealth = player.GetComponent<PlayerHealth>();
-        }
+        // M0：玩家查找走注册表最近存活玩家（替代 FindWithTag("Player") 单玩家假设，B1）；
+        // 查不到（玩家尚未登记）时由 Update 每帧重试，不阻塞生成
+        TryAcquirePlayer();
 
         // 感知组件（S2/S3）：玩家引用与噪音发射器由代码注入（prefab 不能持场景引用）
         _perception = GetComponent<EnemyPerception>();
@@ -174,6 +171,22 @@ public class EnemyBase : MonoBehaviour
         part.isHead = true;
     }
 
+    /// <summary>
+    /// 从注册表获取目标玩家（M0，B1/B4）：取最近存活玩家并缓存引用。
+    /// M0 单机仅一名玩家，行为与旧 FindWithTag 等价；M3 多目标化时在此扩展仇恨选择。
+    /// </summary>
+    private void TryAcquirePlayer()
+    {
+        var registry = PlayerRegistry.Instance;
+        if (registry == null)
+            return;
+        var target = registry.NearestAlivePlayer(transform.position);
+        if (target == null)
+            return;
+        _playerTransform = target.transform;
+        _playerHealth = target.Health;
+    }
+
     /// <summary>是否看见玩家：有感知组件用视觉判定（视锥+视线），未挂时回退旧版纯距离判定保持兼容</summary>
     private bool SeesPlayer(float distance)
     {
@@ -187,12 +200,19 @@ public class EnemyBase : MonoBehaviour
             return;
         }
 
-        // 未找到玩家（未设置 Tag）时保持巡逻（与旧版一致）
+        // 未找到玩家（注册表无存活玩家）时每帧重试获取；仍无则保持巡逻（与旧版一致）
         if (_playerTransform == null)
         {
-            _state = EnemyState.Patrol;
-            Patrol();
-            return;
+            TryAcquirePlayer();
+            // 首次获取到玩家后补感知注入（Init 幂等：仅赋两个字段；噪音发射器可为空=无听觉）
+            if (_perception != null && _playerTransform != null)
+                _perception.Init(_playerTransform, _playerTransform.GetComponent<PlayerNoiseEmitter>());
+            if (_playerTransform == null)
+            {
+                _state = EnemyState.Patrol;
+                Patrol();
+                return;
+            }
         }
 
         float distance = Vector3.Distance(transform.position, _playerTransform.position);
@@ -662,15 +682,27 @@ public class EnemyBase : MonoBehaviour
     /// <summary>受击扣血，血量归零触发死亡；返回是否被击杀（供爆头判定）</summary>
     public bool TakeDamage(float amount)
     {
+        return TakeDamage(amount, -1);
+    }
+
+    /// <summary>
+    /// 带攻击者身份的受击扣血（联机 M0：击杀/伤害归属，记分板用；attackerId 未知传 -1）。
+    /// 旧签名 TakeDamage(amount) 转发为 attackerId=-1，既有调用零破坏（只增不改）。
+    /// </summary>
+    public bool TakeDamage(float amount, int attackerId)
+    {
         if (_isDead)
         {
             return false;
         }
 
         _currentHealth -= amount;
+        _lastAttackerId = attackerId;   // 记录最后攻击者：死亡时广播击杀归属
 
         // 广播敌人受击事件（音效订阅）
         GameEvents.RaiseEnemyDamaged(transform.position);
+        // M0：玩法层双广播（带攻击者 PlayerId）
+        GameplayEvents.RaiseEnemyDamaged(attackerId, transform.position);
 
         // 头顶血条（S5）：受击显示 3s
         if (_healthBar != null)
@@ -707,6 +739,8 @@ public class EnemyBase : MonoBehaviour
 
         // 广播敌人死亡事件（波次生成/击杀统计订阅）
         GameEvents.RaiseEnemyKilled(transform.position);
+        // M0：玩法层双广播（带击杀归属 PlayerId）
+        GameplayEvents.RaiseEnemyKilled(_lastAttackerId, transform.position);
 
         // 死亡动画（EnemyAnimator Base 层 Die 状态，Died 触发器）
         if (_animator != null)

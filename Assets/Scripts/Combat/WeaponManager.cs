@@ -27,6 +27,9 @@ public class WeaponManager : MonoBehaviour
     private int _lastAmmo;
     private int _lastReserve;
 
+    // M0：准星控制器缓存（替代每帧 FindAnyObjectByType 全局查找；表现层组件，客户端本地一份）
+    private CrosshairController _crosshair;
+
     // F1 修复：各槽位弹药缓存（切枪销毁前保存、切回时恢复，不再刷满弹）
     private readonly Dictionary<int, (int mag, int reserve)> _ammoCache = new();
 
@@ -86,14 +89,15 @@ public class WeaponManager : MonoBehaviour
         }
     }
 
-    /// <summary>按槽位索引切枪：越界/空槽/重复切换均忽略</summary>
-    /// <summary>准星是否指向敌人（自动射击用，查找场景中的 CrosshairController）</summary>
+    /// <summary>准星是否指向敌人（自动射击用，懒查找缓存 CrosshairController，M0 去每帧 Find）</summary>
     private bool IsCrosshairOnEnemy()
     {
-        var crosshair = FindAnyObjectByType<CrosshairController>();
-        return crosshair != null && crosshair.IsOnEnemy;
+        if (_crosshair == null)
+            _crosshair = FindAnyObjectByType<CrosshairController>();
+        return _crosshair != null && _crosshair.IsOnEnemy;
     }
 
+    /// <summary>按槽位索引切枪：越界/空槽/重复切换均忽略</summary>
     public void TrySwitchWeapon(int index)
     {
         if (weapons == null || index < 0 || index >= weapons.Length || weapons[index] == null)

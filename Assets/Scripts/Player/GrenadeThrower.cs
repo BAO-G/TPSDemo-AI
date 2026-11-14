@@ -32,11 +32,13 @@ public class GrenadeThrower : MonoBehaviour
     private Animator _animator;
     private Coroutine _throwRoutine;
     private bool _isDead;
+    private PlayerIdentity _identity;   // M0：投掷者身份（手雷归属 + 瞄准相机收敛点）
 
     private void Start()
     {
         GrenadeCount = initialGrenades;
         _animator = GetComponentInChildren<Animator>();
+        _identity = GetComponent<PlayerIdentity>();
 
         if (_inputHandler == null)
             _inputHandler = GetComponent<PlayerInputHandler>();
@@ -102,12 +104,15 @@ public class GrenadeThrower : MonoBehaviour
 
         // 瞄点投掷（所见即所投）：与 CrosshairController 同源，从准星（主相机屏幕中心）发射线，
         // 命中点即投掷目标；未命中（朝天）取视线 60m 处。参考 CS 的准星指向投掷
-        Vector3 aimDir = aimCamera != null ? aimCamera.forward : transform.forward;
+        // M0：瞄准射线经 PlayerIdentity.AimCamera 收敛（Camera.main 唯一收敛点，阻碍点 B2），
+        // 序列化 aimCamera 字段保留为无身份组件时的回退，避免破坏现有场景引用
+        Transform cam = _identity != null ? _identity.AimCamera : null;
+        if (cam == null) cam = aimCamera;
+        Vector3 aimDir = cam != null ? cam.forward : transform.forward;
         Vector3 target = origin + aimDir * aimRaycastRange;
-        var cam = Camera.main;
         if (cam != null)
         {
-            var ray = new Ray(cam.transform.position, cam.transform.forward);
+            var ray = new Ray(cam.position, cam.forward);
             if (Physics.Raycast(ray, out var hit, aimRaycastRange, Physics.DefaultRaycastLayers, QueryTriggerInteraction.Ignore))
                 target = hit.point;
         }
@@ -118,6 +123,11 @@ public class GrenadeThrower : MonoBehaviour
 
         var go = ObjectPool.Get(grenadePrefab, origin, Quaternion.identity);
         if (go == null) return;
+
+        // M0：写入投掷者归属（Grenade.OwnerId 供爆炸击杀归属；池化取出必写，池内残留上次值）
+        var grenade = go.GetComponent<Grenade>();
+        if (grenade != null)
+            grenade.OwnerId = _identity != null ? _identity.PlayerId : -1;
 
         var rb = go.GetComponent<Rigidbody>();
         if (rb != null)

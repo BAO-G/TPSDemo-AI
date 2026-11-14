@@ -25,6 +25,9 @@ public class Grenade : MonoBehaviour
     private Rigidbody _rb;
     private bool _grounded;                         // 本物理帧内是否有类地面接触（法线朝上）
 
+    /// <summary>投掷者 PlayerId（联机 M0：击杀归属；GrenadeThrower 出手时写入，未知 -1）</summary>
+    [HideInInspector] public int OwnerId = -1;
+
     private void Awake()
     {
         _rb = GetComponent<Rigidbody>();
@@ -114,8 +117,9 @@ public class Grenade : MonoBehaviour
             float falloff = Mathf.Clamp01(1f - dist / explosionRadius);
             float damage = Mathf.Lerp(maxDamage * edgeDamageFactor, maxDamage, falloff);
 
-            if (enemy != null) enemy.TakeDamage(damage);
-            else player.TakeDamage(damage);
+            // M0：爆炸伤害带投掷者归属；玩家受击传爆炸位置（受击方向指示器来向）
+            if (enemy != null) enemy.TakeDamage(damage, OwnerId);
+            else player.TakeDamage(damage, pos);
         }
 
         // 表现层（特效/震屏/音效 4B）订阅此事件，逻辑层不直接依赖

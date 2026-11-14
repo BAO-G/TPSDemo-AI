@@ -1607,11 +1607,63 @@ Play 验证时发现进入 Play 约 1 分钟后 `GameManager.State` 已是 `Game
 
 ---
 
+## 联机改造 M0：解耦地基（2026-11-14）
+
+> **实施基准**：[MULTIPLAYER_PLAN.md](MULTIPLAYER_PLAN.md) v1.1（D14~D17 已确认）| **分支**：`feature/multiplayer`
+> **目标**：清除全部单玩家假设（阻碍点 B1~B8），不含任何网络代码，单机行为零回归。
+
+### 新增文件（3）
+
+| 文件 | 职责 |
+|------|------|
+| `Scripts/Data/PlayerRegistry.cs` | 玩家注册表（场景单例）：`PlayerIdentity` 自动登记/注销，`NearestAlivePlayer(pos)` 供敌人索敌；为 M3 多目标感知铺路 |
+| `Scripts/Player/PlayerIdentity.cs` | 玩家身份组件：PlayerId（单机=0，联机由网络层分配）+ 组件引用枢纽（Health/Controller/AdsController/NoiseEmitter）+ `AimCamera`（**Camera.main 唯一收敛点**，B2） |
+| `Scripts/Data/GameplayEvents.cs` | 玩法事件总线：带 PlayerId 的玩法逻辑事件（OnPlayerShot/OnPlayerDamagedFrom/OnPlayerDeath/OnEnemyKilled/OnEnemyDamaged）；与 GameEvents 双广播并行，M2 起服务器权威广播 |
+
+### 修改文件（8）
+
+| 文件 | 改动 |
+|------|------|
+| `EnemyBase.cs` | 玩家查找改 `PlayerRegistry.NearestAlivePlayer`（替代 `FindWithTag("Player")`，B1）；`TakeDamage(amount, attackerId)` 带击杀归属，死亡广播带 killerId |
+| `FirearmWeapon.cs` | 组件引用经 `GetComponentInParent<PlayerIdentity>` 注入（替代 FindAnyObjectByType）；瞄准方向经 `AimCamera`（B2）；开火/伤害/击杀双广播带 PlayerId |
+| `PlayerHealth.cs` | 受击/死亡双广播带 PlayerId（无身份组件兜底 -1） |
+| `Grenade.cs` | 新增 `OwnerId`（投掷者归属，默认 -1）；爆炸伤害传 `TakeDamage(damage, OwnerId)` |
+| `GrenadeThrower.cs` | 瞄准射线经 `AimCamera` 收敛（序列化 aimCamera 保留为回退）；出手时写入 `grenade.OwnerId` |
+| `WeaponManager.cs` | `CrosshairController` 懒缓存（替代每帧 `FindAnyObjectByType`） |
+| `UIManager.cs` | HUD 绑定改注册表（`TryBindLocalPlayer`，幂等 + Start 兜底，替代 `FindWithTag("Player")` ×2） |
+| `PauseMenuController.cs` | 输入器从注册表取一次缓存（替代每帧 `FindAnyObjectByType`，找不到回退键盘直读） |
+
+### 场景改动
+
+- SampleScene 玩家物体挂 `PlayerIdentity` 组件（预制体实例覆盖）。**注意**：该组件不得加入 `GameManager.disableOnPause`（暂停注销会导致注册表误清）。
+
+### 验证记录（Play 模式，execute_code 探针）
+
+| 检查点 | 结果 |
+|--------|------|
+| 编译 | 0 错 0 警 ✅ |
+| PlayerRegistry 登记 | 1 名玩家，PlayerId=0 ✅ |
+| UIManager 绑定 | `_bound=True`（注册表路径绑定成功）✅ |
+| 玩家受击双广播 | `OnPlayerDamagedFrom` 触发，PlayerId=0 ✅ |
+| 敌人受击广播 | `OnEnemyDamaged` 触发，attackerId=0 ✅ |
+| 敌人索敌 | `_playerTransform` = 注册表首玩家 ✅ |
+| 开火双广播 | `OnPlayerShot` 触发，PlayerId=0，武器 RifleData ✅ |
+| 手雷归属 | `OwnerId=0` ✅ |
+| 回归面 | 敌人正常索敌/攻击/侧移（测试期间玩家两次被围杀 = 行为链正常）；死亡→GameOver→结算全流程正常 ✅ |
+| 截图 | `Assets/Screenshots/M0_decouple_verify.png` |
+
+### 测试方法备忘（M0 发现，非代码缺陷）
+
+1. **Play 刚进入时反射调 `TryThrow` 会被拦截**：`Start()` 未跑、`GrenadeCount` 仍为 0——验证需等 Start 完成后再调。
+2. **工具往返延迟 > 手雷引信（5s）**：分两次调用验证手雷必错过窗口，须单次 execute_code 内同步完成「Throw → 读 OwnerId → 搬高空」。
+3. 玩家在 0.9s 出手延迟窗口内死亡时 `OnPlayerDeath` 会 `StopCoroutine` 取消投掷——防御性设计，非缺陷。
+
+---
+
 ## 下一阶段
 
-> **规划基准已迁移至 [DEVELOPMENT_PLAN.md](file:///k:/Unity/UnityProject/AI%20Test/Assets/DEVELOPMENT_PLAN.md)（2026-09-06 创建）**——后续开发以该文档为准，包含完整差距分析、已确认决策（D1 Raycast弹道 / D2 轻量静态事件 / D3 波次生存模式 / D4 任务包顺序）、接口定义、进度计划与测试策略。
+> **联机改造已立项（2026-11-14）**：项目方向变更为联网多人（学习目的），规划基准迁移至 [MULTIPLAYER_PLAN.md](MULTIPLAYER_PLAN.md) v1.1（D14 ListenServer+NGO+Relay / D15 击倒可救 / D16 单机=1人房间 / D17 六人上限），开发分支 `feature/multiplayer`。单机阶段 4A~4F、阶段5、阶段6 已全部完成；4B 音效因 fal.ai Key 未配置长期挂起。
+> 联机执行顺序：**M0 解耦地基（2026-11-14 完成）** → **M1 会话与移动**（Relay/Lobby 接入、NetworkManager、玩家 NetworkObject 预制体、移动同步）→ **M2 战斗同步** → **M3 AI 与波次多人化** → **M4 流程与 UX（含 D15 倒地救援）** → **M5 强化收官**。
 
-
-执行顺序：**4A 基础设施**（GameEvents/AudioManager/ObjectPool + 缺陷F1~F4修复）→ **4B 音效**（generate_audio）→ **4C 敌人升级**（死亡动画/Raycast弹道+曳光/部位伤害）→ **4D 命中反馈**（粒子/HitMarker/弹痕）→ **4E 手雷** → **4F 武器手感**（Sway/HeadBob）→ **阶段5 流程闭环**（GameManager/波次生成/结算界面）→ **阶段6 AI深度**（三重感知/Search/侧移/血条/UI美化/性能）
-
-> **阶段5 实施基准（2026-09-30 已确认）**：[PHASE5_PLAN.md](file:///k:/Unity/UnityProject/AI%20Test/Assets/PHASE5_PLAN.md)——含决策 D5~D7（胜利画面/编入首波/手雷补给一并做）、敌人预制体重建方案、WaveConfig 数据设计、组件详设与接线、S1~S6 实施步骤及每步验收标准、接手 Agent 提示词（文档附录）。阶段5 完成前本节执行顺序中后续项冻结。
+> **历史规划基准**：[DEVELOPMENT_PLAN.md](file:///k:/Unity/UnityProject/AI%20Test/Assets/DEVELOPMENT_PLAN.md)（2026-09-06 创建）——总规划（D1~D17）、差距分析、接口定义、测试策略。
+> **阶段5 实施基准（2026-09-30 已确认）**：[PHASE5_PLAN.md](file:///k:/Unity/UnityProject/AI%20Test/Assets/PHASE5_PLAN.md)——决策 D5~D7、WaveConfig 数据设计、S1~S6 实施步骤。

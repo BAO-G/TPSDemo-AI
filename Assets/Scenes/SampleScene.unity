@@ -193,8 +193,9 @@ MonoBehaviour:
   searchDuration: 3
   searchTurnSpeed: 90
   reHuntOnSearchTimeout: 1
-  reHuntMinOffset: 8
-  reHuntMaxOffset: 15
+  reHuntExpansionStep: 7
+  reHuntMaxRadius: 32
+  searchSpeed: 4
   engageMinDistance: 6
   engageMaxDistance: 13
   strafeSpeed: 2
@@ -880,8 +881,9 @@ MonoBehaviour:
   searchDuration: 3
   searchTurnSpeed: 90
   reHuntOnSearchTimeout: 1
-  reHuntMinOffset: 8
-  reHuntMaxOffset: 15
+  reHuntExpansionStep: 7
+  reHuntMaxRadius: 32
+  searchSpeed: 4
   engageMinDistance: 6
   engageMaxDistance: 13
   strafeSpeed: 2
@@ -2606,8 +2608,9 @@ MonoBehaviour:
   searchDuration: 3
   searchTurnSpeed: 90
   reHuntOnSearchTimeout: 1
-  reHuntMinOffset: 8
-  reHuntMaxOffset: 15
+  reHuntExpansionStep: 7
+  reHuntMaxRadius: 32
+  searchSpeed: 4
   engageMinDistance: 6
   engageMaxDistance: 13
   strafeSpeed: 2
@@ -2727,8 +2730,9 @@ MonoBehaviour:
   searchDuration: 3
   searchTurnSpeed: 90
   reHuntOnSearchTimeout: 1
-  reHuntMinOffset: 8
-  reHuntMaxOffset: 15
+  reHuntExpansionStep: 7
+  reHuntMaxRadius: 32
+  searchSpeed: 4
   engageMinDistance: 6
   engageMaxDistance: 13
   strafeSpeed: 2
@@ -3896,8 +3900,9 @@ MonoBehaviour:
   searchDuration: 3
   searchTurnSpeed: 90
   reHuntOnSearchTimeout: 1
-  reHuntMinOffset: 8
-  reHuntMaxOffset: 15
+  reHuntExpansionStep: 7
+  reHuntMaxRadius: 32
+  searchSpeed: 4
   engageMinDistance: 6
   engageMaxDistance: 13
   strafeSpeed: 2
@@ -4743,8 +4748,9 @@ MonoBehaviour:
   searchDuration: 3
   searchTurnSpeed: 90
   reHuntOnSearchTimeout: 1
-  reHuntMinOffset: 8
-  reHuntMaxOffset: 15
+  reHuntExpansionStep: 7
+  reHuntMaxRadius: 32
+  searchSpeed: 4
   engageMinDistance: 6
   engageMaxDistance: 13
   strafeSpeed: 2
@@ -8586,8 +8592,9 @@ MonoBehaviour:
   searchDuration: 3
   searchTurnSpeed: 90
   reHuntOnSearchTimeout: 1
-  reHuntMinOffset: 8
-  reHuntMaxOffset: 15
+  reHuntExpansionStep: 7
+  reHuntMaxRadius: 32
+  searchSpeed: 4
   engageMinDistance: 6
   engageMaxDistance: 13
   strafeSpeed: 2
@@ -10108,8 +10115,9 @@ MonoBehaviour:
   searchDuration: 3
   searchTurnSpeed: 90
   reHuntOnSearchTimeout: 1
-  reHuntMinOffset: 8
-  reHuntMaxOffset: 15
+  reHuntExpansionStep: 7
+  reHuntMaxRadius: 32
+  searchSpeed: 4
   engageMinDistance: 6
   engageMaxDistance: 13
   strafeSpeed: 2
@@ -10571,6 +10579,10 @@ PrefabInstance:
         type: 3}
       insertIndex: -1
       addedObject: {fileID: 1904380088646673909}
+    - targetCorrespondingSourceObject: {fileID: 8302728729188045123, guid: 0dd7c5eab266670458ff98d112733dc7,
+        type: 3}
+      insertIndex: -1
+      addedObject: {fileID: 1904380088646673914}
     - targetCorrespondingSourceObject: {fileID: 7759351457301237141, guid: 0dd7c5eab266670458ff98d112733dc7,
         type: 3}
       insertIndex: -1
@@ -10680,6 +10692,19 @@ MonoBehaviour:
   gunshotNoise: 30
   explosionNoise: 30
   transientDecayTime: 0.5
+--- !u!114 &1904380088646673914
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 2022725656}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 9d290904febe66e4eb4b5e54deab5be2, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: 
+  PlayerId: 0
 --- !u!1660057539 &9223372036854775807
 SceneRoots:
   m_ObjectHideFlags: 0

@@ -15,6 +15,7 @@ public class FirearmWeapon : MonoBehaviour
     private int _reserveAmmo;                       // 备弹池弹药
     private bool _isReloading;
     private float _nextFireTime;
+    private PlayerIdentity _identity;               // M0：持有者身份（组件引用与 PlayerId 的唯一来源）
     private PlayerController _playerController;
     private PlayerADSController _adsController;
     private Animator _playerAnimator; // 玩家角色动画（阶段3接入，驱动射击/换弹动作）
@@ -25,8 +26,13 @@ public class FirearmWeapon : MonoBehaviour
 
     private void Start()
     {
-        _playerController = FindAnyObjectByType<PlayerController>();
-        _adsController = FindAnyObjectByType<PlayerADSController>();
+        // M0：武器挂在玩家子层级，经 PlayerIdentity 取引用（替代 FindAnyObjectByType 单玩家假设，B1）
+        _identity = GetComponentInParent<PlayerIdentity>();
+        if (_identity != null)
+        {
+            _playerController = _identity.Controller;
+            _adsController = _identity.AdsController;
+        }
 
         // 武器挂在玩家子层级，从根节点向下找角色 Animator
         _playerAnimator = transform.root.GetComponentInChildren<Animator>();
@@ -64,7 +70,9 @@ public class FirearmWeapon : MonoBehaviour
         if (!CanShoot()) return;
 
         Transform origin = firePoint != null ? firePoint : transform;
-        Vector3 direction = Camera.main != null ? Camera.main.transform.forward : origin.forward;
+        // M0：瞄准方向经 PlayerIdentity.AimCamera（Camera.main 收敛点，B2），不再直取 Camera.main
+        var aimCam = _identity != null ? _identity.AimCamera : null;
+        Vector3 direction = aimCam != null ? aimCam.forward : origin.forward;
 
         // 应用散布（ADS时散布缩小）
         if (weaponData.bulletSpread > 0f)
@@ -93,6 +101,8 @@ public class FirearmWeapon : MonoBehaviour
         // 广播开枪事件（枪口位置 + 武器资产名，音效/噪音/曳光订阅）
         Transform muzzle = firePoint != null ? firePoint : origin;
         GameEvents.RaisePlayerShot(muzzle.position, weaponData.name);
+        // M0：玩法层双广播（带 PlayerId）
+        GameplayEvents.RaisePlayerShot(_identity != null ? _identity.PlayerId : -1, muzzle.position, weaponData.name);
 
         if (_playerAnimator != null)
             _playerAnimator.SetTrigger("Fire");
@@ -110,7 +120,8 @@ public class FirearmWeapon : MonoBehaviour
         {
             bool headshot = part != null && part.isHead;
             float damage = headshot ? weaponData.damage * enemy.headshotMultiplier : weaponData.damage;
-            bool killed = enemy.TakeDamage(damage);
+            // M0：传入攻击者 PlayerId（击杀归属，记分板用；无身份兜底 -1）
+            bool killed = enemy.TakeDamage(damage, _identity != null ? _identity.PlayerId : -1);
 
             GameEvents.RaiseHitConfirmed();
             GameEvents.RaiseSurfaceHit(hit.point, hit.normal, true);   // 血特效

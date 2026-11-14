@@ -20,33 +20,19 @@ public class UIManager : MonoBehaviour
     public float redFlashPeakAlpha = 0.4f;
     public float redFlashDuration = 0.35f;
 
+    private PlayerIdentity _localPlayer;        // M0：本地玩家身份（注册表绑定，B1）
     private PlayerHealth _playerHealth;
     private WeaponManager _weaponManager;
     private PlayerInputHandler _inputHandler;
 
+    private bool _bound;                        // M0：绑定幂等标记（防事件重复订阅）
     private Coroutine _redFlashCoroutine;
 
     private void Awake()
     {
-        GameObject player = GameObject.FindWithTag("Player");
-        if (player != null)
-        {
-            _playerHealth = player.GetComponent<PlayerHealth>();
-            _weaponManager = player.GetComponent<WeaponManager>();
-            _inputHandler = player.GetComponent<PlayerInputHandler>();
-
-            if (_playerHealth != null)
-            {
-                _playerHealth.OnHealthChanged += UpdateHealthBar;
-                _playerHealth.OnDamaged += OnPlayerDamaged;
-                _playerHealth.OnMedkitChanged += UpdateMedkitDisplay;
-            }
-            if (_weaponManager != null)
-            {
-                _weaponManager.OnAmmoChanged += UpdateAmmoDisplay;
-                _weaponManager.OnReserveAmmoChanged += UpdateReserveDisplay;
-            }
-        }
+        // M0：本地玩家经注册表绑定（替代 FindWithTag("Player") 单玩家假设，B1）。
+        // Awake 阶段玩家可能尚未登记（PlayerIdentity.OnEnable 的先后顺序不保证），Start 再试一次兜底
+        TryBindLocalPlayer();
 
         // 初始隐藏受伤晕影
         if (redVignetteImage != null)
@@ -57,8 +43,44 @@ public class UIManager : MonoBehaviour
         }
     }
 
+    /// <summary>
+    /// M0：绑定本地玩家（单机=注册表首个玩家；M1 联机后改为 IsOwner 判定）。
+    /// 幂等：找到玩家即置 _bound，后续调用直接返回，防事件重复订阅
+    /// </summary>
+    private void TryBindLocalPlayer()
+    {
+        if (_bound) return;
+
+        var registry = PlayerRegistry.Instance;
+        if (registry == null || registry.Players.Count == 0) return;
+
+        var player = registry.Players[0];
+        if (player == null) return;
+        _bound = true;
+
+        _localPlayer = player;
+        _playerHealth = player.Health;
+        _weaponManager = player.GetComponent<WeaponManager>();
+        _inputHandler = player.GetComponent<PlayerInputHandler>();
+
+        if (_playerHealth != null)
+        {
+            _playerHealth.OnHealthChanged += UpdateHealthBar;
+            _playerHealth.OnDamaged += OnPlayerDamaged;
+            _playerHealth.OnMedkitChanged += UpdateMedkitDisplay;
+        }
+        if (_weaponManager != null)
+        {
+            _weaponManager.OnAmmoChanged += UpdateAmmoDisplay;
+            _weaponManager.OnReserveAmmoChanged += UpdateReserveDisplay;
+        }
+    }
+
     private void Start()
     {
+        // M0：Awake 时玩家未登记则在此兜底绑定（Start 时所有 OnEnable 必然已跑完）
+        TryBindLocalPlayer();
+
         // 初始化血量显示
         if (_playerHealth != null)
             UpdateHealthBar(_playerHealth.CurrentHealth, _playerHealth.maxHealth);
@@ -72,9 +94,7 @@ public class UIManager : MonoBehaviour
             UpdateMedkitDisplay(_playerHealth.MedkitCount);
 
         // 初始化手雷显示（Start 晚于 GrenadeThrower 的初始广播，这里主动拉一次）
-        var thrower = _weaponManager != null
-            ? _weaponManager.GetComponent<GrenadeThrower>()
-            : GameObject.FindWithTag("Player")?.GetComponent<GrenadeThrower>();
+        var thrower = _localPlayer != null ? _localPlayer.GetComponent<GrenadeThrower>() : null;
         if (thrower != null)
             UpdateGrenadeDisplay(thrower.GrenadeCount);
 

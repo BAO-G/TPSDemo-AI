@@ -24,12 +24,14 @@ public class PlayerHealth : MonoBehaviour
     private float _currentHealth;
     private int _medkitCount;
     private Animator _animator; // 受击动画驱动器（从角色模型子物体获取）
+    private PlayerIdentity _identity; // M0：玩家身份（GameplayEvents 双广播的 PlayerId 来源）
 
     private void Start()
     {
         _currentHealth = maxHealth;
         _medkitCount = initialMedkits;
         _animator = GetComponentInChildren<Animator>();
+        _identity = GetComponent<PlayerIdentity>();
         // 立即触发事件，确保 UIManager 能获取初始医疗包数量
         OnMedkitChanged?.Invoke(_medkitCount);
     }
@@ -48,6 +50,8 @@ public class PlayerHealth : MonoBehaviour
         OnDamaged?.Invoke(amount);
         OnHealthChanged?.Invoke(_currentHealth, maxHealth);
         GameEvents.RaisePlayerDamagedFrom(sourcePos);   // S5 新增：只增不改，来源为零向量时指示器自行忽略
+        // M0：玩法层双广播（带 PlayerId，联机同步用；无身份组件兜底 -1）
+        GameplayEvents.RaisePlayerDamagedFrom(_identity != null ? _identity.PlayerId : -1, sourcePos);
 
         // 受击时播放 hit reaction 动画（UpperBody 层 HitReaction 状态）
         _animator?.SetTrigger("Hit");
@@ -58,6 +62,8 @@ public class PlayerHealth : MonoBehaviour
             _animator?.SetTrigger("Died");
             OnDeath?.Invoke();
             GameEvents.RaisePlayerDeath(); // 阶段5：广播总线供 GameManager 结算（实例事件 OnDeath 保留不动）
+            // M0：玩法层双广播（带 PlayerId）
+            GameplayEvents.RaisePlayerDeath(_identity != null ? _identity.PlayerId : -1);
         }
     }
 
