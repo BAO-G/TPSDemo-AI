@@ -2,7 +2,7 @@ using System.Collections.Generic;
 using UnityEngine;
 
 /// <summary>
-/// 通用对象池（静态类）：键 = 预制体，栈式回收 + 可选预热
+/// 通用对象池（静态类）：键 = 预制体，队列式回收（FIFO）+ 可选预热
 /// 供特效/弹痕/曳光/手雷等高频表现层对象复用
 /// 约束：池化对象脚本不得在 OnDisable 中破坏状态；Release 后不得再引用
 /// </summary>
@@ -17,26 +17,38 @@ public static class ObjectPool
     private static readonly Dictionary<GameObject, Queue<GameObject>> _pools = new();
     private static Transform _root;
 
-    /// <summary>池根节点；场景切换被销毁时清空全部池（引用已失效）</summary>
+    /// <summary>
+    /// 池根节点：首次访问时懒创建，并标记 DontDestroyOnLoad 使其跨场景存活。
+    /// 根节点为空只可能是两种情况：① 尚未创建（首次使用）；② 曾被外部销毁（如手动 Destroy）。
+    /// 进入创建分支时清空 _pools，用于丢弃根节点销毁后队列中残留的失效引用。
+    /// 【重要】创建分支会 Clear 整个字典，因此**必须先建根、再建队列**：
+    /// 若先 GetQueue 再访问 Root，首次创建会把刚建立的队列一并清掉，
+    /// 该次预热实例就会丢失登记（坑 84）。故 Prewarm/Get 开头统一先调 EnsureRoot()。
+    /// </summary>
     private static Transform Root
     {
         get
         {
-            if (_root == null)
-            {
-                _pools.Clear();
-                var go = new GameObject("[ObjectPool]");
-                _root = go.transform;
-                Object.DontDestroyOnLoad(go);
-            }
+            EnsureRoot();
             return _root;
         }
+    }
+
+    /// <summary>确保池根存在（幂等）。首次创建时清空 _pools；已存在时直接返回，不清字典。</summary>
+    private static void EnsureRoot()
+    {
+        if (_root != null) return;
+        _pools.Clear();
+        var go = new GameObject("[ObjectPool]");
+        _root = go.transform;
+        Object.DontDestroyOnLoad(go);
     }
 
     /// <summary>预热：预先实例化 count 个 inactive 实例入池</summary>
     public static void Prewarm(GameObject prefab, int count)
     {
         if (prefab == null || count <= 0) return;
+        EnsureRoot();                    // 必须先建根：首次创建会 Clear 字典（坑 84）
         var queue = GetQueue(prefab);
         for (int i = 0; i < count; i++)
         {
@@ -50,13 +62,14 @@ public static class ObjectPool
     public static GameObject Get(GameObject prefab, Vector3 pos, Quaternion rot)
     {
         if (prefab == null) return null;
+        EnsureRoot();                    // 同 Prewarm：先建根再取队列，避免队列被 Clear（坑 84）
         var queue = GetQueue(prefab);
 
         GameObject inst;
         do
         {
             inst = queue.Count > 0 ? queue.Dequeue() : CreateInstance(prefab);
-            // 队列中可能残留已销毁对象（场景切换边界），跳过
+            // 队列中可能残留已销毁对象（池根被销毁重建或实例被外部销毁），跳过
         } while (inst == null && queue.Count > 0);
 
         if (inst == null) inst = CreateInstance(prefab);

@@ -70,14 +70,15 @@ public class PauseMenuController : MonoBehaviour
         if (backButton != null)
             backButton.onClick.AddListener(CloseSettings);
 
+        // 写入统一走 GameSettings 双写方法（缓存 + PlayerPrefs + 广播），不再直接写 PlayerPrefs（坑 85）
         if (sensitivitySlider != null)
-            sensitivitySlider.onValueChanged.AddListener(v => PlayerPrefs.SetFloat("Settings.Sensitivity", v));
+            sensitivitySlider.onValueChanged.AddListener(GameSettings.SetSensitivity);
         if (masterVolumeSlider != null)
-            masterVolumeSlider.onValueChanged.AddListener(v => { PlayerPrefs.SetFloat("Settings.MasterVolume", v); AudioListener.volume = v; });
+            masterVolumeSlider.onValueChanged.AddListener(GameSettings.SetMasterVolume);
         if (sfxVolumeSlider != null)
-            sfxVolumeSlider.onValueChanged.AddListener(v => PlayerPrefs.SetFloat("Settings.SFXVolume", v));
+            sfxVolumeSlider.onValueChanged.AddListener(GameSettings.SetSFXVolume);
         if (fovSlider != null)
-            fovSlider.onValueChanged.AddListener(v => PlayerPrefs.SetFloat("Settings.FOV", v));
+            fovSlider.onValueChanged.AddListener(GameSettings.SetFOV);
         if (autoShootToggle != null)
             autoShootToggle.onValueChanged.AddListener(v => GameSettings.SetAutoShoot(v));
     }

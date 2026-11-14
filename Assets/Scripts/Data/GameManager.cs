@@ -143,6 +143,7 @@ public class GameManager : MonoBehaviour
     public void Restart()
     {
         Time.timeScale = 1f;
+        GameSettings.ReloadForNextSession();   // 会话边界：丢弃静态缓存，新一局重读 PlayerPrefs（坑 85）
         SceneManager.LoadScene(gameplaySceneName);
     }
 
@@ -152,6 +153,7 @@ public class GameManager : MonoBehaviour
         Time.timeScale = 1f;
         Cursor.lockState = CursorLockMode.None;
         Cursor.visible = true;
+        GameSettings.ReloadForNextSession();   // 会话边界：主菜单改完设置后再进游戏能读到新值（坑 85）
         SceneManager.LoadScene(menuSceneName);
     }
 

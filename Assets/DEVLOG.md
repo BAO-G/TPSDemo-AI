@@ -1552,6 +1552,61 @@ CameraTarget：PlayerController 只写 localRotation（俯仰视角），
 
 ---
 
+## 阶段 6 后补：两个「静态状态」缺陷修复（2026-11-14）
+
+> 来源：阶段 6 收官盘点时发现的两处**静默失效**——都不报错、不崩溃，只是"没生效"。
+> 坑 84 记在 `ObjectPool.cs` 注释里，坑 85 记在项目外的诊断文档中，两者都没进本日志、也都没修。
+> 本次一次性修完、并补录进坑库。
+
+### 共同成因
+
+两个缺陷同源：**static 状态的存活周期是整个应用域，比场景长**。
+`ObjectPool` 的池根与 `_pools` 字典、`GameSettings` 的 `_loaded` 与五个缓存值，都是"活过一次场景切换"的静态数据；
+一旦它们的「创建时机」「失效时机」没有显式设计，就会出现"看着有值、其实早过期"的静默错误。
+
+### 坑 84：ObjectPool 预热实例未登记（首个预制体的预热白做）
+
+| 项 | 内容 |
+|----|------|
+| 现象 | 首批预热的对象没有进池，之后每次 `Get` 都重新 `Instantiate`；预热实例以 inactive 状态挂在 `[ObjectPool]` 下永不复用 |
+| 根因 | `Prewarm/Get` 的执行顺序是「先 `GetQueue(prefab)` 登记队列 → 再访问 `Root`」。首次访问 `Root` 才创建池根，而创建分支里的 `_pools.Clear()`（本意是丢弃池根被销毁后的失效引用）把**刚建好的空队列**一并清出了字典。于是本地 `queue` 变量指向一个已从字典移除的孤儿队列，预热实例全 Enqueue 到孤儿里 |
+| 触发面 | 仅**第一个**触发池根创建的调用（`CombatEffectsController.Start` 的曳光预热最可能），此后 `Root` 常驻不再 Clear，后续预热正常——所以现象是"只丢一个预制体"，更难发现 |
+| 修复 | 抽出 `EnsureRoot()`：`Root` 属性与 `Prewarm/Get` 统一先 `EnsureRoot()` 再 `GetQueue`，保证"先建根、后建队列"。`EnsureRoot` 幂等，根已存在时不清字典 |
+| 验证 | Play 中反射查 `_pools`：**6 个条目全部登记**（`GunShot_Smoke_FX` 20 / `FX_BulletTrail` 8 / `BloodSplat_FX` 4 / `Explosion_Small_FX` 2 / `Grenade_Thrown` 2 / `FX_BulletDecal` 0），池根 `[ObjectPool]` 36 个子物体，预热与回收闭环成立 |
+
+**教训**：「清空缓存」与「懒创建」写在同一处时，必须明确二者的先后依赖。凡是"创建时顺便做清理"的分支，都要问一句：*清理时，别的东西是不是刚被登记进来？*
+
+### 坑 85：GameSettings 设置缓存不刷新（暂停菜单改了不生效 / 回主菜单进游戏仍是旧值）
+
+| 项 | 内容 |
+|----|------|
+| 现象 | ① 暂停菜单拉灵敏度 / FOV / 音效音量 → 立即无效；② 暂停菜单回主菜单改设置再开始 → 仍是上一次进游戏的旧值；③ 主音量"看起来正常"（滑块回调直接写了 `AudioListener.volume`，绕过了缓存） |
+| 根因（三条叠加） | ① `Load()` 用 `_loaded` 做一次性守卫，`static` 字段不随 `LoadScene` 重置 → 整个应用域只读一次 PlayerPrefs；② 两个菜单的滑块回调**直接写 PlayerPrefs**，不更新缓存；③ 消费者只在 `Start` 拷一次（`PlayerController.mouseSensitivity` / `PlayerADSController.defaultFOV`），且全项目没有"设置变更"通知链路 |
+| 修复 | ① `GameSettings` 补 `SetSensitivity / SetFOV / SetSFXVolume / SetMasterVolume` 四个双写方法（缓存 + PlayerPrefs + 广播），`SetAutoShoot` 一并补广播；② 新增静态事件 `OnChanged`；③ 新增 `ReloadForNextSession()`（置 `_loaded=false` 后立即重读），在 `GameManager.Restart` / `GameManager.ReturnToMenu` / `MainMenuController.LoadGameSceneAsync` 三个场景边界调用；④ 主菜单与暂停菜单的五个滑块统一改为走 `GameSettings.SetXxx`，不再各自直写 PlayerPrefs |
+| 验证 | Play 中反射探针见下表 |
+
+**验证记录（Play 模式，反射探针）**
+
+| 检查点 | 结果 |
+|--------|------|
+| 订阅者数（脚本启用时） | 2（PlayerController + PlayerADSController）✅ |
+| `SetFOV(44)` 后 | `GameSettings.FOV=44`、`PlayerPrefs=44`、`PlayerADSController.defaultFOV=44` ✅ 缓存/持久化/消费者三处同步 |
+| `SetSensitivity()` 后 | `PlayerController.mouseSensitivity` 同步更新 ✅ |
+| `ReloadForNextSession()` 后 | 仍读到新值 44（取自 PlayerPrefs，不再被 `_loaded` 截断）✅ |
+| 脚本禁用（暂停/结算）后 | 订阅者归 0，无僵尸委托 ✅ |
+| 还原与污染 | 探针改动已全部还原为原值，PlayerPrefs 未被污染 ✅ |
+
+**新增坑（写在这里避免下次踩）：订阅静态事件必须在 `OnEnable` 而不是 `Start`。**
+本项目 `GameManager.disableOnPause` 会在暂停/结算时整批禁用玩家脚本——禁用触发 `OnDisable` 退订，恢复时若订阅只写在 `Start`（只跑一次），重订就永远不发生，表现为"暂停一次之后改设置再也不生效"。
+这与 `GameManager` 自身把 `GameEvents` 订阅写在 `OnEnable` 是同一套纪律。
+
+### 顺带记录：一次实测暴露的现场事实
+
+Play 验证时发现进入 Play 约 1 分钟后 `GameManager.State` 已是 `GameOver`（玩家未操作被围杀），`disableOnPause` 里 8 个脚本全部 `enabled=false`——
+正是这个状态让首次探针读到"订阅者 0"。这不是缺陷，但说明**验证设置类逻辑时必须先确认脚本处于启用态**，否则会误判为"订阅失效"。
+
+---
+
 ## 下一阶段
 
 > **规划基准已迁移至 [DEVELOPMENT_PLAN.md](file:///k:/Unity/UnityProject/AI%20Test/Assets/DEVELOPMENT_PLAN.md)（2026-09-06 创建）**——后续开发以该文档为准，包含完整差距分析、已确认决策（D1 Raycast弹道 / D2 轻量静态事件 / D3 波次生存模式 / D4 任务包顺序）、接口定义、进度计划与测试策略。

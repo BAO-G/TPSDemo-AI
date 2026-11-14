@@ -85,6 +85,24 @@ public class PlayerADSController : MonoBehaviour
         }
     }
 
+    private void OnEnable()
+    {
+        // 设置变更跟随（暂停菜单里改 FOV 立即生效）；放 OnEnable 是因为暂停会禁用本脚本
+        GameSettings.OnChanged -= ApplyFOVSetting;
+        GameSettings.OnChanged += ApplyFOVSetting;
+    }
+
+    private void OnDisable()
+    {
+        GameSettings.OnChanged -= ApplyFOVSetting;
+    }
+
+    /// <summary>设置变更回调：更新基准 FOV（Update 每帧按 defaultFOV 重算镜头 FOV，无需额外刷新）</summary>
+    private void ApplyFOVSetting()
+    {
+        defaultFOV = GameSettings.FOV;
+    }
+
     private void Update()
     {
         if (_playerController == null || _inputHandler == null) return;

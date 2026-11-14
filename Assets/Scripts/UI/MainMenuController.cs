@@ -81,16 +81,17 @@ public class MainMenuController : MonoBehaviour
         if (loadingProgress != null)
             SetupSliderFill(loadingProgress);
 
+        // 写入统一走 GameSettings 双写方法（缓存 + PlayerPrefs + 广播），与暂停菜单同一条通道（坑 85）
         if (sensitivitySlider != null)
-            sensitivitySlider.onValueChanged.AddListener(v => PlayerPrefs.SetFloat(KeySensitivity, v));
+            sensitivitySlider.onValueChanged.AddListener(GameSettings.SetSensitivity);
         if (masterVolumeSlider != null)
-            masterVolumeSlider.onValueChanged.AddListener(v => { PlayerPrefs.SetFloat(KeyMasterVolume, v); AudioListener.volume = v; });
+            masterVolumeSlider.onValueChanged.AddListener(GameSettings.SetMasterVolume);
         if (sfxVolumeSlider != null)
-            sfxVolumeSlider.onValueChanged.AddListener(v => PlayerPrefs.SetFloat(KeySFXVolume, v));
+            sfxVolumeSlider.onValueChanged.AddListener(GameSettings.SetSFXVolume);
         if (fovSlider != null)
-            fovSlider.onValueChanged.AddListener(v => PlayerPrefs.SetFloat(KeyFOV, v));
+            fovSlider.onValueChanged.AddListener(GameSettings.SetFOV);
         if (autoShootToggle != null)
-            autoShootToggle.onValueChanged.AddListener(v => PlayerPrefs.SetInt(KeyAutoShoot, v ? 1 : 0));
+            autoShootToggle.onValueChanged.AddListener(GameSettings.SetAutoShoot);
     }
 
     /// <summary>手动控制滑块填充（代码创建的 Slider 自动 Fill 不生效，改为监听值变化更新 fillRect）</summary>
@@ -193,6 +194,9 @@ public class MainMenuController : MonoBehaviour
 
     private IEnumerator LoadGameSceneAsync()
     {
+        // 会话边界：进游戏前丢弃静态缓存，让游戏场景重新读取刚改过的设置（坑 85）
+        GameSettings.ReloadForNextSession();
+
         var op = UnityEngine.SceneManagement.SceneManager.LoadSceneAsync("SampleScene");
         op.allowSceneActivation = false;
 

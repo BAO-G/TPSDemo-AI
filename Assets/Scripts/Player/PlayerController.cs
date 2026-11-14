@@ -62,6 +62,27 @@ public class PlayerController : MonoBehaviour
         Cursor.visible = false;
     }
 
+    private void OnEnable()
+    {
+        // 设置变更跟随（暂停菜单里改灵敏度立即生效）
+        // 放 OnEnable 而非 Start：暂停/结算会禁用本脚本触发 OnDisable 退订，
+        // 恢复时若不重订就会静默失去跟随；先减后加防重复订阅
+        GameSettings.OnChanged -= ApplySensitivitySetting;
+        GameSettings.OnChanged += ApplySensitivitySetting;
+    }
+
+    private void OnDisable()
+    {
+        // 静态事件纪律：禁用/销毁时退订，避免场景重载后留下僵尸委托
+        GameSettings.OnChanged -= ApplySensitivitySetting;
+    }
+
+    /// <summary>设置变更回调：重新拷入灵敏度（本类未对 mouseSensitivity 做临时修改，直接覆盖安全）</summary>
+    private void ApplySensitivitySetting()
+    {
+        mouseSensitivity = GameSettings.Sensitivity;
+    }
+
     private void Update()
     {
         HandleMovement();
