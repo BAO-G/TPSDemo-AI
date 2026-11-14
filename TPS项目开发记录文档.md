@@ -27,6 +27,7 @@
 | 第 6 章 | UI 系统（HUD → 准星/命中反馈 → 主菜单 → 暂停/结算 → 波次横幅） | ✅ 已完成 |
 | 第 7 章 | 音频与场景串联 | ✅ 已完成 |
 | 第 8 章 | 当前进度盘点与遗留问题 | ✅ 已完成 |
+| 第 9 章 | 阶段 6 增补：AI 深度与收官（状态机 / 感知 / 噪音 / 搜索 / 血条与指示器 / 性能收官） | ✅ 已完成 |
 
 ---
 
@@ -168,7 +169,12 @@ Assets/
 
 这两条规则的价值在第 1 章会展开——它们是多人（含 AI）协作时防止"资源包升级即毁灭"和"谁也找不到东西"的护栏。
 
-### 0.3.2 脚本清单（36 个，按系统分组，职责摘自各文件真实类注释）
+### 0.3.2 脚本清单（按系统分组，职责摘自各文件真实类注释）
+
+> 下表为**阶段 0~5 的 36 个脚本**。阶段 6（见第 9 章）又新增 5 个：
+> `Data/PoolParticleRelease`、`Player/PlayerNoiseEmitter`、`Enemy/EnemyPerception`、
+> `Enemy/EnemyHealthBar`、`UI/DamageIndicatorUI`——阶段 6 后总计 **41 个**。
+> 本书中不带说明的"36 个脚本"均指阶段 0~5 的集合。
 
 **Data/（5 个）—— 全项目的地基，最先开发（第 2 章）**
 
@@ -243,7 +249,7 @@ Assets/
 先看代码风格。事件总线的样子（[GameEvents.cs](Assets/Scripts/Data/GameEvents.cs)，静态类）：
 
 ```csharp
-// 摘自 GameEvents.cs（Assets/Scripts/Data/GameEvents.cs）—— 事件定义样式，共 21 个事件
+// 摘自 GameEvents.cs（Assets/Scripts/Data/GameEvents.cs）—— 事件定义样式，阶段 0~5 共 21 个事件
 public static event Action OnPlayerDamaged;                 // 玩家受击
 public static event Action<Vector3> OnEnemyKilled;          // 敌人死亡（波次/计分订阅）
 public static event Action<Vector3, Vector3> OnBulletTrail; // 曳光（起点, 终点）
@@ -283,6 +289,7 @@ private void OnDisable()
                        OnHeadshotKilled / OnEnemyShot     / EnemyWaveGenerator(存活判定)
   Grenade ───────────→ OnExplosion ─────────────────────→ CombatEffectsController(爆炸特效+震屏)
   GrenadeThrower ────→ OnGrenadeCountChanged ──────────→ UIManager(手雷 HUD)
+  EnemyBase 攻击(阶段6)→ OnPlayerDamagedFrom(来向位置) ─→ DamageIndicatorUI(受击方向扇形)
   EnemyWaveGenerator ─→ OnWaveStarted / OnWaveCleared ──→ WaveBannerController(横幅/倒计时)
   GameManager ────────→ OnGameOver / OnGameVictory / ────→ GameOverPanelController(结算面板)
                        OnKillCountChanged                / UIManager(击杀 HUD)
@@ -316,11 +323,15 @@ private void OnDisable()
 | **阶段 4：战斗表现** | 4B 音效（**挂起，未阻塞后续任务**）→ 4C 曳光+部位伤害 → 4D 命中表现+HitMarker → 4E 手雷+震屏 → 4F 武器摆动+头部起伏 | `BulletTrail`(4C)、`EnemyPart`(4C)、`HitFeedbackUI`(4D)、`GrenadeThrower`/`CameraShaker`(4E)、`WeaponSway`/`HeadBob`(4F) 类注释 |
 | **阶段 5：流程闭环** | S1 敌人三预制体 → S2 暂停职责迁移 GameManager → S3 死亡结算 → S4 波次刷怪 → S5 胜利结算 → S5b 来袭倒计时 → S6 击杀 HUD | `GameEvents`"流程（阶段5）"事件批、`EnemyWaveGenerator`(阶段5)、截图 `S1~S6_*.png` |
 | **穿插：修复迭代** | 主菜单 UI 修复、HUD 血条修复、动画诊断系列、枪械对齐（腰射/ADS）、P08 角色迁移、受击红晕验证 | 截图 `UI_Fix_*` `HUD_*fix*` `Fix_AnimDiag_*` `Fix_GunAlign_*` `P08_migration_verify.png` `RedVignette_*` |
-| **未完成** | 4B 音效资产（API Key 未配置，长期挂起） | `AudioManager`"资产为空时静默跳过"；AGENTS.md 进度清单 |
+| **阶段 6：AI 深度与收官** | EnemyBase 状态机重构（D9）、感知系统（FOV+视线）、噪音系统与 D8 情报语义、交战距离纪律与侧移、敌人血条+受击方向指示器、池泄漏修复与性能基线、扩展环搜索（S7，计划外） | `Assets/PHASE6_PLAN.md`（实施基准）+ `Assets/DEVLOG.md` 阶段 6 实录（S1~S7 + 三轮热修复 + 坑 83）；详见第 9 章 |
+| **未完成** | 4B 音效资产（API Key 未配置，长期挂起；阶段 6 明确继续挂起） | `AudioManager`"资产为空时静默跳过"；AGENTS.md 进度清单 |
 
-决策编号（D1～D7）是 architect 角色在方案阶段拍板的记录，散落在注释里：
-D1 曳光用 LineRenderer、D2 用轻量静态事件总线、D5 胜利接入、D6 首波 4/2/2 混编、D7 手雷拾取复制 HealthPickup 模式。
-你在后续章节会反复遇到它们——**每个 D 编号都是一次"有理由的选择"**，本文档讲解时会还原这个理由。
+决策编号（D1～D13）是 architect 角色在方案阶段拍板的记录，散落在注释与方案文档里：
+**D1 敌人弹道 = Raycast 即时命中 + 曳光视觉**（勘误：初版曾误记为"曳光用 LineRenderer"，
+原文见 `Assets/DEVELOPMENT_PLAN.md` §2.2 与 9.0.3）、D2 轻量静态事件总线、
+D3 波次生存、D4 任务包执行顺序（4A→4B→…→阶段6）、D5 胜利接入、D6 首波 4/2/2 混编、
+D7 手雷拾取复制 HealthPickup 模式、D8~D13 属于阶段 6（见 9.0.2 的决策表）。
+每个 D 编号都是一次"有理由的选择"，本文档讲解时会还原这个理由。
 
 ## 【本章自检】
 
@@ -549,8 +560,11 @@ MainMenu.unity 或 SampleScene.unity(重玩)
 
 ## 1.8 开发工作流：多 Agent 分工
 
-本项目按《OpenCode 多 Agent 工作流与 Unity RPG 开发指南》开发（该指南是仓库外文档），
-AGENTS.md 是它在本项目的落地。核心是**三种角色 + 一条流水线**：
+本项目按《OpenCode 多 Agent 工作流与 Unity RPG 开发指南》开发——**该指南的工程落地版就在仓库内**：
+`Assets/WORKFLOW.md`（对话流程模板与铁律），与 `Assets/DEVELOPMENT_PLAN.md`（总规划、决策 D 表）、
+`Assets/DEVLOG.md`（开发日志与坑库）、各阶段 `PHASE*_PLAN.md`（实施基准）构成治理文档链，
+根目录 AGENTS.md 是规则的精简版。（勘误：本节初版曾说指南"是仓库外文档"，系当时只检索了
+项目根目录所致——详见 9.0.3。）核心是三种角色 + 一条流水线：
 
 | 角色 | 职责 | 允许 | 禁止 |
 |------|------|------|------|
@@ -695,6 +709,8 @@ public static class GameEvents
 
 ### 2.1.2 实现：21 个事件 + 21 个 Raise 方法
 
+> 注：本章写作时为 21 个；阶段 6 增至 **22**（新增 `OnPlayerDamagedFrom`，见 9.5.2）。
+
 事件按领域分组，全部是 `Action` 及其泛型变体（节选真实代码）：
 
 ```csharp
@@ -721,7 +737,7 @@ public static class GameEvents
     public static event Action OnGameOver;                  // 玩家阵亡结算
     public static event Action OnGameVictory;               // 全部波次清空胜利
     public static event Action<int> OnKillCountChanged;     // 击杀数变化
-    // ...（共 21 个事件，完整清单见源文件或 0.3.3 的流向图）
+    // ...（共 21 个事件——阶段 6 增至 22，见 2.1.2 注）
 }
 ```
 
@@ -2210,7 +2226,8 @@ private IEnumerator ReloadRoutine()
 ### 4.2.4 两个如实记录点
 
 1. **枪口特效没走对象池**：`PlayMuzzleFlash` 用 `Instantiate` + `Destroy(_muzzleFlash, 1f)`——
-   与 4.4 的池化体系不一致（高频射击下枪口特效是 Instantiate/Destroy 压力点之一）。如实记录，复现时建议池化；
+   与 4.4 的池化体系不一致（高频射击下枪口特效是 Instantiate/Destroy 压力点之一）。
+   如实记录，复现时建议池化（**阶段 6 S6 已池化**：ObjectPool.Get + Callback 回池 + 预热 4，见 9.6.1）；
 2. **切枪弹药缓存（F1 修复）**：`pendingMagazine / pendingReserve` 两个 `[HideInInspector]` 公开字段
    + 注释"WeaponManager 在实例化后、Start 前写入；-1 表示无缓存"——这是 4.3 的主角，先按下不表。
 
@@ -2420,8 +2437,13 @@ private void ConfigurePooledParticles(GameObject go)
 
 Synty 包的特效预制体默认"播完自毁"——**自毁会把池化对象直接杀死**，
 下一次 Get 出来的就是残尸（或池内根本没有可用实例）。每次从池里取出来都把
-stopAction 强制改成 Disable，粒子播完只是失活（失活触发回池判定路径）。
+stopAction 强制改成 Disable，粒子播完只是失活。
 **用别人的特效资产进池，永远检查这一项。**
+
+> **阶段 6 勘误**：本节成稿时的机制描述止步于此——S6 的全量审计发现"失活"之后
+> **没有任何代码把它 Release 回队列**，池实际退化成"每次新建 + 孤儿堆积"（池泄漏）。
+> 正确机制是根粒子 `stopAction = Callback` + `OnParticleSystemStopped` 回调里 Release，
+> 详见 9.6.1——第 4 章的这段"历史版本"描述保留在此，作为演进对照。
 
 弹痕的环形队列与防闪面：
 
@@ -2737,6 +2759,13 @@ public class HealthPickup : MonoBehaviour
 - **ScriptableObject 嵌套序列化**：SO 里可以放 `[System.Serializable]` 的子类数组（Wave → entries），Inspector 里逐波展开编辑。
 
 ## 5.0 全景：三类敌人、一个基类、波次驱动一切
+
+> **阶段 6 演进提示**：本章描述的是**阶段 0~5 形态**的 EnemyBase（321 行、if-else 决策树、
+> `huntPlayer` 全知模式）。阶段 6 对它做了大重构：状态机（六态 enum）、感知/噪音接入、
+> `huntPlayer` 字段删除（改为 `SetInitialHuntTarget` 情报锚点）、站桩攻击改为交战距离纪律+侧移。
+> 本章保留原版讲解——它正是第 9 章"行为等价重构"的**重构前基线**；两章对照阅读，
+> 就是一次完整的"决策树 → 状态机"重构教学。5.1.1 的 huntPlayer 字段在阶段 6 已删除，
+> 5.1.3 的站桩攻击已由 AttackUpdate + FaceAndFire 替代（见 9.4）。
 
 阶段时间线（注释与截图证据）：基础敌人 AI（巡逻/追击/近战）诞生于早期阶段；
 **4C** 把攻击改成远程射线 + 加部位伤害（"远程攻击(4C 新增)""部位(4C 新增)"的 Header 原文）；
@@ -3908,7 +3937,7 @@ private void HandleReloadStart()
 }
 ```
 
-`OnReloadStart` 事件**没有位置参数**（GameEvents 21 个事件里它是最"裸"的那批），
+`OnReloadStart` 事件**没有位置参数**（GameEvents 的事件里它是最"裸"的那批），
 但换弹音是 3D 音需要坐标——缓存最近一次开枪的枪口位置顶上。**"事件签名不够能用现场信息补"**
 的务实小技巧；代价是"没开过枪就换弹则无换弹音"（边界上可接受，如实记录）。
 
@@ -4037,7 +4066,7 @@ public void Restart()
 |------|------|--------------|
 | 场景对象 | Player、敌人、HUD、GameManager、AudioManager…… | **销毁**——挂在他们身上的订阅随之消失（前提：退订纪律执行过，静态事件列表不残留死引用） |
 | 跨场景对象 | `[ObjectPool]` 根物体（DontDestroyOnLoad，2.3.1）与**池内全部实例** | **幸存**——Release 时实例都 `SetParent(Root)` 挂到了 DontDestroyOnLoad 的根下，场景卸载销毁不了它们；这就是"重玩时池化对象直接沿用"的机制来源 |
-| static 数据 | GameEvents 的 21 个事件列表（退订后为空）、GameSettings 缓存（`_loaded` 与五个值）、ObjectPool 的 `_pools` 字典 | **幸存**——静态数据生命周期是整个应用域 |
+| static 数据 | GameEvents 的事件列表（阶段 6 后 22 个；退订后为空）、GameSettings 缓存（`_loaded` 与五个值）、ObjectPool 的 `_pools` 字典 | **幸存**——静态数据生命周期是整个应用域 |
 | 磁盘 | PlayerPrefs（灵敏度/音量/FOV/自动射击） | **幸存**，下次会话还在 |
 
 上表中间那行值得单独强调：**重玩时池化对象直接沿用**——你第一局炸过的手雷、
@@ -4149,7 +4178,8 @@ T2  回主菜单（ReturnToMenu 重载 MainMenu）
 
 ## 8.1 项目完成度总表
 
-代码规模实测：`Assets/Scripts/` 下 **36 个脚本、共 3482 行**——平均每脚本不足百行，
+代码规模实测：`Assets/Scripts/` 下 **36 个脚本、共 3482 行**（阶段 6 前的数据；阶段 6 后
+为 **41 个脚本**，新增的 5 个与感知 AI 相关，见第 9 章）——平均每脚本不足百行，
 印证了"事件解耦 + 数据驱动"架构的瘦身效果。功能完成度（按系统）：
 
 | 系统 | 已完成 | 状态 |
@@ -4178,7 +4208,7 @@ YOU DIED / 清完第五波出绿色 VICTORY → 结算三行数据 → 重玩或
 | 1 | **4B 音效**：13 路槽位全空，游戏全程无声 | 7.2.1 实测 | 拖资产即通（8.3） |
 | 2 | **玩家射击没有曳光**：`OnBulletTrail` 只有 EnemyBase 广播 | 4.4.3 grep | 1 行（Shoot 的 Raycast 分支后补 `RaiseBulletTrail(origin.position, hit.point)`，未命中分支可再补一行） |
 | 3 | **弹药/医疗拾取无广播**：只有 GrenadePickup 发 `OnPickupTaken` | 4.6 | 各补 1 行 |
-| 4 | `OnPlayerDamaged` 事件无生产者（AudioManager 单方面订阅） | 2.1.5 | 1 行（PlayerHealth.TakeDamage 里补 `RaisePlayerDamaged()`），补后 4B 的玩家受伤音即刻可用 |
+| 4 | `OnPlayerDamaged` 事件无生产者（AudioManager 单方面订阅） | 2.1.5 | 1 行（PlayerHealth.TakeDamage 里补 `RaisePlayerDamaged()`）。**阶段 6 进展**：S5 加了并行新通道 `OnPlayerDamagedFrom`（带来源位置、已接线，见 9.5.2）——旧的无参事件仍哑着，两者可二选一清理 |
 | 5 | 脚步音双通道都断：`PlayFootstep` 无调用方 + FootstepReceiver 音源未拖 | 7.1.4 | 拖资产 + 1 行转发 |
 
 **共同点**：五项全是"消费端就绪、生产端缺席"——事件总线架构让这些缺口
@@ -4203,7 +4233,7 @@ YOU DIED / 清完第五波出绿色 VICTORY → 结算三行数据 → 重玩或
 | 1 | **三处射线无 LayerMask**（玩家射击、敌人攻击、手雷瞄点） | 4.2.1 / 5.1.3 | 贴脸射击可能伤到自己、友军挡敌弹。生产化第一刀：加层掩码（准星已是范例，6.2） |
 | 2 | **PlayerPrefs 键名三处定义**（const / 字面量 / const） | 2.2.2 | 拼错即静默失效。统一引用 GameSettings 的 const |
 | 3 | **prefab 与场景实例漂移**：IK/Sway/HeadBob/GrenadeThrower 只在实例上 | 3.0 实测 | 重新拖 Player.prefab 进新场景会缺四组件。apply 回 prefab 一次解决 |
-| 4 | **枪口特效 Instantiate/Destroy 未池化** | 4.2.4 | 高频射击的 GC 点，池化 30 分钟工作量 |
+| 4 | **枪口特效 Instantiate/Destroy 未池化** | 4.2.4 | ~~高频射击的 GC 点~~ **✅ 阶段 6 S6 已池化**（Callback 回池 + 预热 4，见 9.6.1）——且审计中连带发现并修复了粒子特效的池泄漏（Disable 后从不 Release） |
 | 5 | **Slider Fill 修复代码两份重复**（主菜单/暂停菜单） | 6.6 | 抽静态工具类 |
 | 6 | 死代码/诊断残留：`_reloadLayerIndex`、`IkCallCount`、`PlayFootstep` | 3.7.2 / 7.1.4 | 接 4B 时 PlayFootstep 可复活；其余可删或注释"诊断用" |
 | 7 | **场景遗留禁用测试敌人** + 空 Waypoints 容器 | 5.0 实测 | 清理资产减小场景体积（不影响运行） |
@@ -4258,9 +4288,15 @@ YOU DIED / 清完第五波出绿色 VICTORY → 结算三行数据 → 重玩或
 那正是"读别人的项目→维护别人的项目"的第一课：**接手一个代码库的第一件事不是加功能，
 是把已知的坑填平。**
 
+> **实际演进注记（阶段 6 后补）**：项目实际选择的下一步不是清债，而是**功能纵深**——
+> 阶段 6"AI 深度与收官"（感知/噪音/搜索/交战纪律/血条，见第 9 章）。有趣的是结果殊途同归：
+> 阶段 6 顺手清掉了 8.2.3 的 #4（枪口池化）与池泄漏、给 8.2.1 #4 开了新通道，
+> 而 LayerMask 等结构性债务依然在——**印证了 8.2.3 的排序逻辑：技术债按"被实际开发触碰的
+> 顺序"自然清偿，而不是按清单**。第 9 章可以作为 8.4"中期内容扩展"路线的一个完整实例来读。
+
 ## 8.5 结语：这个项目值得带走的三件事
 
-1. **架构三支柱**：静态事件总线（GameEvents，21 路、"只增不改"）、数据驱动
+1. **架构三支柱**：静态事件总线（GameEvents，阶段 6 后 22 路、"只增不改"）、数据驱动
    （WeaponData/WaveConfig/敌人参数差异——36 个脚本 3482 行养出一个完整游戏）、
    池化决策（该池的池、不该池的给出理由）。它们合起来回答了一个问题：
    **如何让一个项目在多个 Agent（或多个人）接手下仍不散架**；
@@ -4293,7 +4329,428 @@ YOU DIED / 清完第五波出绿色 VICTORY → 结算三行数据 → 重玩或
 
 ---
 
-> **全书完成**：第 0～8 章共九章已全部交付（全景 / 工程搭建 / 数据与事件骨架 / 玩家系统 /
-> 战斗系统 / 敌人与波次 / UI 系统 / 音频与场景串联 / 进度盘点与遗留问题）。
-> 本文档由"先读后写"方法撰写：全部 36 个脚本通读、全部事实经 grep 或 Unity 编辑器实测核验、
-> 五处注释与实现的偏差如实指认。愿你复现顺利——以及，欢迎复核本书的每一个断言。
+# 第 9 章 · 阶段 6：AI 深度与收官
+
+> **本章写作背景**：第 0～8 章交付后，项目继续开发了一个完整阶段（阶段 6"AI 深度 + 收官"，
+> 实施基准为 `Assets/PHASE6_PLAN.md`，实录见 `Assets/DEVLOG.md`）。本章按同一"先读后写"标准撰写：
+> 通读了全部新代码与 DEVLOG 实录、实测了三预制体参数。**本章同时是对前文若干断言的补正**——
+> 详见 9.0.3 的"文档勘误"。
+
+## 【本章目标】
+
+把"全知的追杀机器"改造成"有眼睛、有耳朵、有战术纪律的猎手"，并给全项目收官：
+
+1. 理解 **if-else 决策树 → 显式状态机**的等价重构（D9）与"行为等价验收"方法论；
+2. 实现**感知系统**（FOV 视锥 + 视线判定 + 0.2s 节流）与**噪音系统**（蹲走 3m/走 5m/跑 7m、枪声 30m），
+   并掌握"看见→追击、听到→调查"的行为分层（D8）；
+3. 掌握本阶段最有价值的实战课：**三轮用户反馈热修复**复盘——视线兜底、情报锚点、松散目的地；
+4. 实现**交战距离纪律**（随机偏好距离 + 侧移 + 后撤）与**扩展环搜索**（S7）；
+5. 完成敌人血条、受击方向指示器，以及一次**真实的池泄漏修复**（第 4 章所述机制的勘误在此）。
+
+## 【前置知识】
+
+- **状态机（FSM，有限状态机）**：把行为拆成互斥的"状态"，用显式 switch 分发——与第 5 章的 if-else 决策树相比，状态切换**可枚举、可观测**（`State` 属性直接读出当前行为），代价是多一点结构代码。
+- **FOV（Field of View，视锥）与 LOS（Line of Sight，视线）**：感知的标准两步——"在我面前多少度内"（视锥，用向量夹角判）+"中间有没有墙"（视线，用射线判）。
+- **节流（Throttle）**：把每帧计算降频为每 0.2s 一次——14 个敌人每帧各打一条射线就是"射线风暴"，0.2s 节流后开销降为 1/12。
+- **RaycastNonAlloc**：物理查询的"无 GC 分配"版本——结果写入预分配数组（`new RaycastHit[8]` 建一次用到底），高频查询必须用它。
+- **OnParticleSystemStopped**：粒子系统停止时的官方回调——配合 `stopAction = Callback` 实现"粒子播完自动回池"（本章 S6 的主角）。
+
+## 9.0 全景
+
+### 9.0.1 阶段动机：用户反馈驱动的整个阶段
+
+阶段 5 结束时，波次敌人的行为是 `huntPlayer = true`——**出生即知道玩家实时位置、永远直追**
+（第 5 章 5.1.1 讲过的"全知模式"）。用户 Play 反馈"敌人直接寻路到我面前开枪，躲藏无效"——
+后续四五轮反馈几乎定义了整个阶段的内容：感知（让它"看不见你"）、噪音（让它"听错地方"）、
+交战距离（让它"不贴脸"）、松散目的地（让它"堵不到门"）、扩展环搜索（让它"搜得像搜"）。
+**阶段 6 的每一步 S 后面，几乎都站着一次用户实测**。
+
+### 9.0.2 决策 D8~D13（补全 D 表，方案：PHASE6_PLAN §0）
+
+| 编号 | 决策 | 结论 |
+|------|------|------|
+| D8 | 波次敌人与感知的关系 | 废除全知 `huntPlayer`，语义改为"出生注入一次情报锚点"；**兜底经三轮反馈修订**：搜索超时向最后已知情报位置周围环带重新进发，**全链路不使用玩家实时位置、所有寻路目的地松散化** |
+| D9 | EnemyBase 重构幅度 | 轻量状态机（enum+switch），不引入框架；现有行为等价迁移 |
+| D10 | 敌人血条 | 世界空间 Canvas + Image fillAmount，受击 3s 自动隐藏 |
+| D11 | 受击方向指示器 | 屏幕空间扇形指向来向，1s 淡出，4 实例轮换；新增事件 `OnPlayerDamagedFrom` |
+| D12 | 掩体切角 | 降为可选包（默认不做） |
+| D13 | 性能目标 | Wave5 峰值（编辑器）FPS ≥ 60，基线入 DEVLOG |
+
+### 9.0.3 文档勘误（对第 0～8 章的补正，如实记录）
+
+本章整理过程中核实出三处需要补正的此前表述：
+
+1. **治理文档一直在仓库内**：第 1 章 1.8 曾说工作流指南"是仓库外文档"——实际上
+   `Assets/WORKFLOW.md`（2026-08-03 创建）就是多 Agent 工作流的工程落地文档；
+   `Assets/DEVELOPMENT_PLAN.md`（总规划、决策 D1~D4 与接口定义）、`Assets/DEVLOG.md`
+   （开发日志与坑库，坑编号 1~83+）、`Assets/PHASE5_PLAN.md` / `PHASE6_PLAN.md`（各阶段实施基准）
+   也全部在 Assets/ 下。当时文档写作只检索了项目根目录，漏了 Assets/ 子目录，特此补正；
+2. **D1 的真实含义**：第 0 章曾把 D1 记作"曳光用 LineRenderer"——DEVELOPMENT_PLAN §2.2 的
+   原文是 **"D1 敌人弹道方案 = Raycast 即时命中 + 曳光视觉"**（BulletTrail 注释里的"决策 D1"
+   指的正是这个方案）。D4 则是"任务包执行顺序 4A→4B→…→阶段6"（阶段 4 的起点其实是
+   基础设施包 4A——F1~F4 缺陷修复，第 4 章讲过的 F1 弹药缓存即出自此包）；
+3. **第 4 章 4.4.2 的池化机制描述已过时**：所写的"粒子播完失活（stopAction=Disable）"在
+   S6 被证实为**池泄漏**——Disable 只就地停用、从未 Release 回队列，池退化成"每次新建+孤儿堆积"。
+   勘误与正确机制见 9.6。同章 4.2.4"枪口特效未池化"也已被 S6 修复。
+
+### 9.0.4 S1→S7 时间线（DEVLOG 实录，2026-10-25 ~ 10-26）
+
+| 步 | 内容 | 性质 |
+|----|------|------|
+| S1 | 状态机重构（行为等价）+ P2×2 修复 | 计划内 |
+| S2 | EnemyPerception（FOV+视线+节流） | 计划内 |
+| S3 | PlayerNoiseEmitter + D8 迁移 + **三轮热修复** | 计划内（热修复为反馈驱动） |
+| S4 | 交战距离纪律 + 侧移射击 | 计划内 |
+| S5 | 敌人血条 + 受击方向指示器 | 计划内 |
+| S6 | 性能收官 + **池泄漏修复** + 枪口池化 | 计划内 |
+| S7 | 扩展环搜索 + 开波距离纪律 + pathPending 卡死修复 | **计划外**（用户反馈追加） |
+
+## 9.1 S1：状态机重构（D9）——行为等价的"换底盘"
+
+[EnemyBase.cs](Assets/Scripts/Enemy/EnemyBase.cs) 从 321 行长到 729 行，但骨架更换只有一处——
+第 5 章的 if-else 决策树变成了显式状态机：
+
+```csharp
+// 摘自 EnemyBase.cs（阶段 6 版）
+public enum EnemyState { Patrol, Hunt, Chase, Attack, Search, Dead }
+...
+private EnemyState _state = EnemyState.Patrol;
+private Vector3 _initialHuntTarget;    // Hunt 情报锚点（替代已删除的 huntPlayer）
+...
+/// <summary>当前状态（调试/测试观测用）</summary>
+public EnemyState State => _state;
+```
+
+`huntPlayer` 字段**彻底删除**（三预制体与生成器同步改，不留半套兼容），波次生成器的
+注入调用改为：
+
+```csharp
+// 摘自 EnemyWaveGenerator.cs 的 SpawnNext（阶段 6 版，注释原文"D8：注入玩家出生时刻位置为 Hunt 目标"）
+enemy.SetInitialHuntTarget(grenadeThrower != null
+    ? grenadeThrower.transform.position : ...);
+```
+
+**坑 67 约束原样延续**（字段注释原文）："初始目标为纯运行时字段且无 Start 重置
+（坑 67：生成器 Instantiate 后同帧直赋，Start 重置会覆盖）"。
+
+S1 同时完成两个审查修复（PHASE6_PLAN §2.7）：P2①——SpawnNext 对缺 EnemyBase 的
+预制体从"静默吞掉"改为 LogError 指名并跳过；P2②——WaveBanner 的"倒计时淡入未纳管"
+经复核为**基于旧版本的误报**（现版本淡入 0.2s 且在 `_countdownSeq` 序列内），不做改动——
+**审查结论也要复核**，这一条本身就是教训。
+
+**行为等价的验收方法论**（DEVLOG 的回归表）：重构步不加任何新功能，验收就是把旧行为
+逐项 Play 实测——散装守卫巡逻（8/8 状态 Patrol）、波次围攻、攻击输出（玩家被打死，
+顺带二次验证了死亡结算链）、死亡链（TakeDamage(9999)）、huntPlayer 全局零残留、
+控制台 0 错 0 警。**"重构的验收清单 = 旧行为的清单"**，这份表值得抄进你的工程习惯。
+
+## 9.2 S2：EnemyPerception——眼睛
+
+[EnemyPerception.cs](Assets/Scripts/Enemy/EnemyPerception.cs)（117 行）挂在三个敌人预制体上，
+由 EnemyBase.Start 注入玩家引用（"prefab 不能持场景引用，禁新增 Find"）。视觉判定三步：
+
+```csharp
+// 摘自 EnemyPerception.cs 的 CheckSight（节选）
+// 视线：敌人胸口(+1.5m) → 玩家低胸位(脚底+0.5m)。
+// 目标取低位的原因：蹲伏时玩家胶囊仅 0.08~1.08m，取 +1.2m 会从蹲姿头顶掠过打空；
+Vector3 origin = transform.position + Vector3.up * 1.5f;
+Vector3 target = _player.position + Vector3.up * 0.5f;
+...
+int count = Physics.RaycastNonAlloc(origin, dir / losDist, _hitBuffer, losDist);
+for (int i = 0; i < count; i++)
+{
+    if (_hitBuffer[i].collider.transform.IsChildOf(transform))
+        continue;   // 自身碰撞体（头球/胶囊）不算遮挡
+    return _hitBuffer[i].collider.GetComponentInParent<PlayerHealth>() != null;
+}
+return false;   // 打空：保守判不可见
+```
+
+三个层层加码的修复，全部来自实测：
+
+1. **目标点从 +1.2m 改到 +0.5m**：S3 热修复发现，蹲伏胶囊只有 0.08~1.08m 高，
+   射线瞄 +1.2m 会从蹲着的玩家**头顶掠过**打空——而打空的兜底语义曾是"视为可见"，
+   结果**蹲下反而必被看见**（详见 9.3 的坑 83）；
+2. **`IsChildOf(transform)` 跳过自身**：敌人自己"运行时挂的头球"（第 5 章 SetupHeadPart）
+   会随动画姿势包住射线起点，普通 Raycast 出现"命中自己头部 @0m"的间歇性自盲
+   （DEVLOG 诊断实录 DIAG_1）——RaycastNonAlloc + 跳自身一次修死；
+3. **打空保守判不可见**：见坑 83。
+
+节流：`perceptionTick = 0.2s`——感知全部计算（听觉+视觉）只在每 0.2s 一次的 Update 窗口里跑。
+
+**三预制体的第二层差异**（实测）：Scout **25m/100°**（看得远、视野宽——侦察兵名副其实）、
+Soldier 20m/80°、Heavy 18m/70°（重装窄视野）。阶段 5 的"参数差异"只差在速度与血量，
+阶段 6 给了他们**感知人格**。
+
+## 9.3 S3：PlayerNoiseEmitter 与 D8——耳朵、情报与三轮热修复
+
+### 9.3.1 噪音模型
+
+[PlayerNoiseEmitter.cs](Assets/Scripts/Player/PlayerNoiseEmitter.cs)（87 行）挂 Player，
+输出一个标量 `CurrentNoiseRadius`（持续噪音与瞬时噪音取大者）：
+
+```text
+持续：蹲走 3m / 走路 5m / 奔跑 7m（读 HorizontalSpeed + IsCrouching，静止为 0）
+瞬时：开枪/爆炸 30m，0.5 秒线性衰减（订阅 OnPlayerShot / OnExplosion）
+```
+
+敌人感知 tick 里 `距离玩家 < CurrentNoiseRadius → 听见 → 刷新 LastKnownPlayerPos`。
+**行为分层（D8）**：看见 → Chase/Attack（确认目标）；听到 → Search（只是调查）。
+这就是第 5 章那条"全知直追"被拆成的两半。
+
+### 9.3.2 D8 的最终语义（经三轮反馈修订，PHASE6_PLAN 已同步）
+
+```text
+开波：敌人进发到你"开波时刻位置"周围 10~16m 的随机落点（不是你的实时位置！）
+你隐藏不动：敌人搜查后驻守游走，不再追踪（藏得住）
+你开枪/暴露：30m 内敌人获得新情报，进发到"最后已知位置"周围 5~10m 区域
+你跑动：3~7m 内会被听见
+清波手段不变：必须主动交战——枪声会暴露你，打完换位（波次推进的天然闭环）
+```
+
+### 9.3.3 三轮热修复复盘（本章最重要的一节）
+
+**一修（反馈："躲藏无效、敌人贴脸"）**——两个真根因：
+
+- **视线打空兜底 = "视为可见"**：LOS 射线没打中任何东西（打空）时旧代码判可见。
+  蹲伏时目标点 +1.2m 掠过头顶 → 打空 → 必被看见；站立时隔 1.1m 矮墙射线也掠过墙顶
+  → 隔墙"可见"。**S2 的验收测试全被这个兜底掩盖**（遮挡测试只测了"打中墙"路径，
+  从未测过"打中玩家"和"打空"路径）——修复：目标点改 +0.5m 保证落在胶囊内、
+  **打空一律判不可见（保守）**。DEVLOG 为此追加了**坑 83**："视线判定必须同时覆盖
+  打中墙/打中玩家/打空三条路径，只测遮挡测不出兜底错误"；
+- **reHunt 精确锁定玩家脚下**：搜索超时的兜底目标 = 玩家实时位置 → 贴脸。
+  修复先改"实时位置周围 8~15m 环带"——但引出了二修。
+
+**二修（反馈："敌人仍持续寻路围堵"）**：一修后锚点**仍是实时位置**——每轮搜索超时
+重新锁定一次当前位置，8 个敌人轮转等于永久合围。修复：锚点改为**最后已知情报位置**
+（看见/听到过玩家处），从未获得情报则锚定出生注入点——**全链路不再使用玩家实时位置**。
+敌人失去目标后在"最后接触区域"驻守游走，玩家重新露头或开枪（=新情报）才再次追击。
+
+**三修（反馈："不要寻路到确切位置，而是一个范围"）**：用户截图显示两只敌人**堵在木屋门口**——
+所有以玩家情报为来源的寻路目的地都是精确坐标，而"屋内某点"的唯一可达路径就是门。
+修复：新增 `PickLoosePoint(anchor, minR, maxR)`——锚点周围环带随机取点 + NavMesh.SamplePosition
+吸附（容差 2/4/6/8m 递增重试，全失败回退锚点本身），**所有**情报来源的寻路目的地必须经此转换。
+
+```csharp
+// 摘自 EnemyBase.cs 的 PickLoosePoint 注释
+/// 所有以玩家情报为来源的寻路目的地都必须经此转换——禁止以确切位置为终点（用户反馈：堵门/贴脸根因）
+```
+
+**三轮修复的共同规律**：每一轮都修在"上轮修复引入的残余问题"上——兜底语义（一修）→
+锚点来源（二修）→ 目的地形状（三修）。**感知 AI 的正确性是叠出来的，不是一次设计出来的**；
+而每一步都有用户实测 + Play 复现 + 参数读数（如"reHunt 后注入目标距玩家 10.8m（环带内，非 ≈0）"）。
+
+## 9.4 S4：交战距离纪律与侧移射击
+
+第 5 章的攻击行为是"站桩射击"（isStopped 停住+转向开火）。S4 把 Attack 拆成
+**移动策略 + 转向开火**两层：
+
+```csharp
+// 摘自 EnemyBase.cs 的 AttackUpdate（节选）
+if (distance < _preferredEngage - 0.5f)
+{
+    // 过近：后撤拉开距离（用户反馈核心——敌人不再赖在脸上）
+    _navAgent.speed = backOffSpeed;                       // 2.5
+    _navAgent.SetDestination(transform.position + away * 3f);
+}
+else
+{
+    // 偏好带内：左右横移（S4 侧移射击），换向带随机防整齐划一
+    _strafeTimer -= Time.deltaTime;
+    if (_strafeTimer <= 0f)
+    {
+        _strafeDir = -_strafeDir;
+        _strafeTimer = strafeSwitchInterval + Random.Range(0f, 0.4f);   // 0.8s + 随机
+    }
+    Vector3 side = Vector3.Cross(Vector3.up, toPlayer.normalized) * _strafeDir;   // 玩家方向的垂直向量
+    _navAgent.speed = strafeSpeed;                        // 2
+    _navAgent.SetDestination(transform.position + side * 2f);
+}
+FaceAndFire();   // 转向与开火与移动解耦
+```
+
+三个要点：① **每敌随机偏好交战距离**（Start 时 `Random.Range(engageMinDistance, engageMaxDistance)`
+= 6~13m 实测）——交战线自然分散，杜绝"全员同一半径贴脸"；② **转向权永远手动**
+（FaceAndFire 每帧 RotateTowards），移动（后撤/横移）交给 agent——两层解耦后"边走边打"成立；
+③ 开火射线改 `RaycastNonAlloc` + 跳自身（与感知同坑：动画姿势会让头球包住起点）。
+
+配套修复：`MoveToPosition` 加了 **SetDestination 门控**——目的地变化 >0.5m 或路径丢失才重设：
+
+```csharp
+// 摘自 EnemyBase.cs 的 MoveToPosition 注释
+/// 目的地变化超阈值或路径丢失才重设——每帧 SetDestination 会反复重排队路径计算，
+/// pathPending 长期为真使到达判定永不触发（Play 实测卡点：rem=0/vel=0 但 pend=true 原地站立）
+```
+
+这是 S7 实测抓到的经典 Unity 陷阱（8 个敌人 6 个原地站立卡死），**注释把复现数据都写进去了**。
+
+## 9.5 S5：敌人血条与受击方向指示器
+
+### 9.5.1 EnemyHealthBar：运行时自建的世界血条
+
+[EnemyHealthBar.cs](Assets/Scripts/Enemy/EnemyHealthBar.cs)（100 行）挂在三预制体根上。
+与 PHASE6_PLAN 原方案（prefab 里摆好 Canvas 子物体）不同，实施改为**运行时 Awake 里
+代码自建**世界空间 Canvas（背景+左对齐红色填充条，0.6×0.07m @ 头顶 2.2m）——
+注释"免 prefab 层级手术（坑 55~57 规避）"。受击显示 3s 自动隐藏、LateUpdate 里
+Billboard 朝主相机（`RefreshCam`：场景重载后相机引用失效自动重取——引用失守话题的又一实践）。
+EnemyBase.TakeDamage 里 `_healthBar.ShowDamage(血量比例)` 直调（不走全局事件——
+血条与敌人同物体，属于"组合"不"耦合"），Die 时 `HidePermanent()`（尸体不留血条）。
+
+### 9.5.2 DamageIndicatorUI：受击方向指示
+
+[DamageIndicatorUI.cs](Assets/Scripts/UI/DamageIndicatorUI.cs)（92 行）挂主 Canvas，
+订阅新事件 `OnPlayerDamagedFrom(sourcePos)`：以**相机水平朝向为 0°**，
+`Vector3.SignedAngle` 算攻击来向角，扇形 Image 旋转指向（程序化生成的
+`Assets/Textures/DamageIndicator.png`，尖头朝上=正前方），1s 淡出（手动 alpha 轮询，无 DOTween），
+4 实例轮换（连续受击不互相打断）。
+
+**事件与重载的"只增不改"示范**：
+
+```csharp
+// 摘自 PlayerHealth.cs（阶段 6 版）
+public void TakeDamage(float amount)                    // 旧签名保留，转发
+{
+    TakeDamage(amount, Vector3.zero);
+}
+/// <summary>带来源位置的扣血（阶段6 S5）：敌人攻击传入自身位置……来源未知传 zero</summary>
+public void TakeDamage(float amount, Vector3 sourcePos)
+{
+    ...
+    GameEvents.RaisePlayerDamagedFrom(sourcePos);   // 新事件广播（GameEvents 第 22 号事件）
+}
+```
+
+旧调用方零破坏（EnemyBase 攻击处改传 `transform.position`）——**"只增不改"的第三种形态**：
+前两种是加事件（第 2 章）、加总线广播（PlayerHealth 死亡），这次是**加重载**。
+
+## 9.6 S6：性能收官与一次真实的池泄漏修复
+
+### 9.6.1 勘误：第 4 章所述"stopAction=Disable 兼容池化"实为池泄漏
+
+第 4 章 4.4.2 描述过 CombatEffectsController 的 `ConfigurePooledParticles`——
+"把包内特效的 stopAction 从 Destroy 改成 Disable，粒子播完只是失活"。
+S6 的对象池全量审计发现真相：**Disable 之后没有任何人 Release 它**——
+失活的实例永远躺在场景里不回队列，池退化成"每次 Get 都新建 + 孤儿无限堆积"。
+修复后的正确机制：
+
+```csharp
+// 摘自 CombatEffectsController.cs 的 ConfigurePooledParticles（阶段 6 版注释）
+/// 根粒子 stopAction 改 Callback + 挂自动回池组件（S6：修复 Disable 就地停用从未 Release 的池泄漏）
+...
+main.stopAction = ParticleSystemStopAction.Callback;      // 根粒子播完触发回调
+var watcher = rootPs.GetComponent<PoolParticleRelease>();
+if (watcher == null) watcher = rootPs.gameObject.AddComponent<PoolParticleRelease>();
+```
+
+[PoolParticleRelease.cs](Assets/Scripts/Data/PoolParticleRelease.cs)（17 行全文）：
+
+```csharp
+public class PoolParticleRelease : MonoBehaviour
+{
+    [HideInInspector] public GameObject rootToRelease;
+
+    public void OnParticleSystemStopped()          // Unity 官方回调：粒子真正停止时
+    {
+        ObjectPool.Release(rootToRelease != null ? rootToRelease : gameObject);
+    }
+}
+```
+
+子系统（子粒子）保持 Disable（不触发回调、就地停用），根粒子用 Callback 走
+OnParticleSystemStopped → Release 回池。**同款修复也套到了枪口火焰上**：
+FirearmWeapon 的 `PlayMuzzleFlash` 从"每次射击 Instantiate + Destroy"（第 4 章 4.2.4
+如实记录过的未池化点）改为 ObjectPool.Get + Callback 回池 + Start 预热 4——
+8.2.3 技术债清单第 4 项就此关闭。
+
+### 9.6.2 对象池审计与性能基线（DEVLOG S6 实录）
+
+全量扫描 Instantiate/Destroy 的审计结论：曳光/手雷/血/烟尘/爆炸/**枪口火焰**全部走池；
+武器装备/波次敌人（尸体 10s 延迟销毁）/拾取物三类"一次性生命周期"合理直出。
+
+性能基线（编辑器 Play、Wave 交战峰值、FrameTimingManager 采集）：**CPU 帧耗时 8.46ms
+（≈118 FPS，D13 的 ≥60 目标达成）**、GPU 4.44ms、主线程 3.34ms/渲染线程 2.03ms、
+可见蒙皮网格 5。渲染配置档案：URP-HighFidelity（MSAA×4、4096 阴影）——如需提帧先降此档。
+
+## 9.7 S7：扩展环搜索（计划外追加，用户反馈驱动）
+
+用户第五轮反馈"开场依旧贴脸、丢失目标后围着玩家小圈打转"。根因四连与修复：
+
+| 现象 | 根因 | 修复 |
+|------|------|------|
+| 开场贴脸 | 开波 huntSpread 只有 2~5m | **huntSpread 改 10~16m**（三预制体实测）——进发到锚点外圈即转搜索 |
+| 围着小圈打转 | reHunt 固定 5~10m 偏移 + 近距离持续听觉每 tick 把搜索中心钉回玩家位置 | **扩展环搜索**：`_searchCenter` + `_searchRing`，每轮环顾超时环半径 +7m（`reHuntExpansionStep`），封顶 32m（`reHuntMaxRadius`）回卷内圈往复扫掠；**新声源搬迁门控**——只有声源距当前中心 >6m 才整体搬迁重搜 |
+| 观感是"冲刺打转" | 搜索移动沿用追击速度 5.5~6.5m/s | **搜索分速** `searchSpeed = 4`（MoveToPosition 拆分追击/搜索两档） |
+| 原地站立卡死 | 每帧 SetDestination 反复重排队，pathPending 长期为真 → 到达判定永不触发 | **SetDestination 门控**（9.4 的 MoveToPosition）+ 部分路径自愈（`PathPartial` 且速度归零视为本轮到达） |
+
+扩展环的核心代码：
+
+```csharp
+// 摘自 EnemyBase.cs 的 Search 环顾超时分支（节选）
+if (_hasInitialTarget && reHuntOnSearchTimeout)
+{
+    _searchRing = _searchRing + reHuntExpansionStep > reHuntMaxRadius
+        ? 0f                                    // 封顶回卷内圈，往复扫掠
+        : _searchRing + reHuntExpansionStep;
+    _searchDestination = PickSearchPoint();
+    _searchLooking = false;
+}
+```
+
+验收（DEVLOG）：开波全员 Hunt 落点距玩家 ≥9.2m；环推进 0→7→14→21→28（封顶）→回卷 0
+完整周期（Soldier_1 距离轨迹 15.7→7.0→25.3→36.6m，扫掠路过即离开）；80s 全程 stall=0
+（修复前 8 敌 6 个 pend=true 原地站立）；截图 `阶段6S7_扩展环搜索验证.png`。
+
+**S7 是"计划外"却是最有教学价值的一步**：它没有新设计文档，全部由"用户反馈 → 根因表 →
+参数/机制修正 → Play 读数验收"的循环构成——**这正是本项目工作流的纯形态**。
+
+## 9.8 组装与回填（阶段 6 增量）
+
+| # | 操作 | 位置 |
+|---|------|------|
+| 1 | 三敌人预制体 +EnemyPerception（视野按差异表填）+ EnemyHealthBar | prefab×3 |
+| 2 | Player +PlayerNoiseEmitter（实测 5/7/3/30） | Player 根 |
+| 3 | 主 Canvas +DamageIndicatorUI（indicatorSprite 拖入程序化扇形贴图） | Canvas |
+| 4 | EnemyWaveGenerator 的注入调用改 SetInitialHuntTarget | 代码完成，无需配置 |
+| 5 | 确认 GameEvents 新事件 / PlayerHealth 重载已编译通过（read_console 0 错 0 警） | — |
+
+注：阶段 6 组件未进入 disableOnPause 数组——敌人与感知随 timeScale=0 天然冻结
+（EnemyWaveGenerator 的 State 检查在 2.4.3 已覆盖结算态），无需扩充清单。
+
+## 【验证方法】
+
+对照 DEVLOG 各步验收表与截图（`阶段6S7_扩展环搜索验证*.png`）：
+
+1. **感知**：蹲在 1.1m 矮墙后——敌人背对你时不察觉（视锥外）；绕到敌人正面——
+   Chase（视锥内）；躲进掩体——敌人退出攻击转搜索（视线断）。**三条路径都要测**
+   （打中墙=遮挡 / 打中玩家=可见 / 视锥外=不可见——坑 83 的教训）；
+2. **听觉与情报**：蹲走接近 20m 外的敌人不被察觉；在 30m 内开一枪——敌人转向声源搜索；
+   开波后原地不动——敌人到注入点外圈搜索后驻守游走、**不朝你当前位置来**（D8 全链路验证）；
+3. **交战纪律**：交战中敌人保持 6~13m（各不相同）、左右横移换向、贴身时后撤、
+   丢视线即撤出交战转搜索；
+4. **搜索观感**：丢失目标后敌人以 4m/s 搜索（不冲刺）、环带落点分散不挤同一点、
+   超时后环外扩、远处新枪声才整体搬迁；
+5. **血条与指示器**：受击头顶血条 3s 消失、朝向相机、死亡不显示；被不同方向的敌人击中——
+   扇形指示器指向各自来向、1s 淡出、连中不叠乱；
+6. **池化回归**：连打几梭子+几颗雷——Hierarchy 的 `[ObjectPool]` 子物体数**不再无限增长**
+   （S6 泄漏修复的验收：粒子播完回流）；
+7. **性能**：Wave5 混战帧率 ≥60（编辑器）；重玩三连 Console 依旧 0 错 0 警。
+
+## 【常见坑】
+
+1. **LOS 射线打空当"可见"**：目标点偏出碰撞体（蹲伏/高度差）时整个视线判定架空。目标点必须落在目标碰撞体内 + 打空保守判不可见（坑 83，9.3.3）。
+2. **只测遮挡路径**：视线验收必须覆盖"打中墙/打中玩家/打空"三条路径——只测一条，兜底错误永远藏着你（S2 验收被坑 83 掩盖的实录）。
+3. **感知每帧 raycast**：14 敌 × 60fps = 840 次/秒物理查询。0.2s tick 节流是数量级优化（9.2）。
+4. **每帧 SetDestination**：反复重排队使 pathPending 长期为真，到达判定永不触发——敌人"原地站立卡死"（S7 的 rem=0/vel=0/pend=true 实录）。目的地变化超阈值才重设（9.4）。
+5. **兜底用玩家实时位置**：任何"敌人找不到目标"的兜底一旦引用实时位置，玩家的潜行玩法就全部失效——锚点必须是"情报"（最后看见/听到处），实时位置只属于正在看着你的敌人（D8 二修）。
+6. **精确坐标寻路**："去屋内某点"的唯一路径是门=敌人堵门。情报来源的目的地一律环带松散化 + NavMesh 吸附（PickLoosePoint，9.3.3 三修）。
+7. **射线不排除自身**：运行时挂的部位碰撞体会随动画包住射线起点——"命中自己头部 @0m"自盲。NonAlloc + IsChildOf 跳过（9.2/9.4 两处同坑）。
+8. **全员同一交战距离**：偏好距离写死常量→敌人整排贴脸/整排站桩。Start 随机取值让交战线自然分散（9.4）。
+9. **stopAction=Disable 当池化**：Disable 只是停用，没有 Release 就永远不回队列——池变"新建+孤儿堆积"。根粒子 Callback + OnParticleSystemStopped 才是真回池（9.6，第 4 章勘误）。
+10. **世界 Canvas 的相机引用不设防**：场景重载后 Camera.main 引用失效，血条 Billboard 静默错向。访问前 RefreshCam 重取（9.5.1）。
+
+---
+
+> **全书完成（含阶段 6 增补）**：第 0～9 章共十章。第 0～8 章覆盖阶段 0～5 的完整复现路径；
+> 第 9 章为阶段 6"AI 深度与收官"的增补（含对前文三处勘误：治理文档位置、D1 含义、
+> 4.4.2 池化机制）。项目时间线最终形态：阶段 0 工程搭建 → 阶段 1～3 玩家/战斗/场景 →
+> 阶段 4 战斗表现（4A~4F）→ 阶段 5 流程闭环 → **阶段 6 AI 深度与收官**；
+> 4B 音效持续挂起（API Key 未配置）。欢迎复核本书的每一个断言——包括本章对前八章的勘误。
