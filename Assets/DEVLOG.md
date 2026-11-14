@@ -1611,6 +1611,7 @@ Play 验证时发现进入 Play 约 1 分钟后 `GameManager.State` 已是 `Game
 
 > **实施基准**：[MULTIPLAYER_PLAN.md](MULTIPLAYER_PLAN.md) v1.1（D14~D17 已确认）| **分支**：`feature/multiplayer`
 > **目标**：清除全部单玩家假设（阻碍点 B1~B8），不含任何网络代码，单机行为零回归。
+> **实际覆盖（M0 审查勘误 2026-11-14）**：本阶段完成 **B1**（FindWithTag→注册表）、**B2**（逻辑层 Camera.main→AimCamera 收敛）、**B5**（事件身份）；B3（本地伤害结算）/B4（感知/波次单绑定）/B6（timeScale 暂停）/B7（场景重载重开）/B8（GameManager 单例）按方案排期留 **M2/M3/M4**，后续接手者勿误判为已清。
 
 ### 新增文件（3）
 
@@ -1627,7 +1628,7 @@ Play 验证时发现进入 Play 约 1 分钟后 `GameManager.State` 已是 `Game
 | `EnemyBase.cs` | 玩家查找改 `PlayerRegistry.NearestAlivePlayer`（替代 `FindWithTag("Player")`，B1）；`TakeDamage(amount, attackerId)` 带击杀归属，死亡广播带 killerId |
 | `FirearmWeapon.cs` | 组件引用经 `GetComponentInParent<PlayerIdentity>` 注入（替代 FindAnyObjectByType）；瞄准方向经 `AimCamera`（B2）；开火/伤害/击杀双广播带 PlayerId |
 | `PlayerHealth.cs` | 受击/死亡双广播带 PlayerId（无身份组件兜底 -1） |
-| `Grenade.cs` | 新增 `OwnerId`（投掷者归属，默认 -1）；爆炸伤害传 `TakeDamage(damage, OwnerId)` |
+| `Grenade.cs` | 新增 `OwnerId`（投掷者归属，默认 -1）；爆炸伤害传 `TakeDamage(damage, OwnerId)`；对玩家的受击来源从零向量改为爆炸位置（受击方向指示器由忽略改为显示爆炸来向，行为增强非回归） |
 | `GrenadeThrower.cs` | 瞄准射线经 `AimCamera` 收敛（序列化 aimCamera 保留为回退）；出手时写入 `grenade.OwnerId` |
 | `WeaponManager.cs` | `CrosshairController` 懒缓存（替代每帧 `FindAnyObjectByType`） |
 | `UIManager.cs` | HUD 绑定改注册表（`TryBindLocalPlayer`，幂等 + Start 兜底，替代 `FindWithTag("Player")` ×2） |
@@ -1635,7 +1636,8 @@ Play 验证时发现进入 Play 约 1 分钟后 `GameManager.State` 已是 `Game
 
 ### 场景改动
 
-- SampleScene 玩家物体挂 `PlayerIdentity` 组件（预制体实例覆盖）。**注意**：该组件不得加入 `GameManager.disableOnPause`（暂停注销会导致注册表误清）。
+- SampleScene 玩家物体挂 `PlayerIdentity` 组件（预制体实例覆盖）。**注意**：该组件不得加入 `GameManager.disableOnPause`（暂停注销会导致注册表误清）；M1 制作 NetworkObject 玩家预制体时须移入预制体本体。
+- 本次场景提交顺带补入 8f9ce31（阶段6 S7 扩展环搜索）遗漏的 8 处敌人组件字段重命名序列化数据（`reHuntMinOffset/reHuntMaxOffset` → `reHuntExpansionStep/reHuntMaxRadius/searchSpeed`），属历史遗留数据入库，非 M0 改动。
 
 ### 验证记录（Play 模式，execute_code 探针）
 
