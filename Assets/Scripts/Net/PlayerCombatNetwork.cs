@@ -61,7 +61,6 @@ public class PlayerCombatNetwork : NetworkBehaviour
     private readonly int[] _slotReserve = new int[SlotCount];
     private bool _serverInitialized;
     private float _lastServerShotTime = -999f;
-    private float _lastPickupTime = -999f;   // 拾取类请求的服务器冷却（防直接刷 RPC 顶满资源）
     private Coroutine _reloadRoutine;
 
     // 服务器结算射线缓冲（NonAlloc，避免每次开火分配）
@@ -195,16 +194,28 @@ public class PlayerCombatNetwork : NetworkBehaviour
         SwitchWeaponServerRpc(index);
     }
 
-    /// <summary>上报补充备弹（弹药拾取）。数量由服务器按 WeaponData.ammoPickupAmount 决定，客户端不参与数值</summary>
-    public void RequestAddReserve()
+    /// <summary>
+    /// 上报拾取（联机 M3 仲裁）：客户端只报"我碰到了第 N 个拾取物"，
+    /// 服务器校验距离 + 是否已被领走，先到先得；成功后广播全端销毁。
+    /// </summary>
+    public void RequestPickup(int pickupIndex)
     {
-        if (!IsSpawned) return;
-        if (IsServer) { ServerAddReserve(); return; }
+        if (!IsSpawned || _dead.Value || pickupIndex < 0) return;
+        if (IsServer) { ServerPickup(pickupIndex); return; }
         if (!IsOwner) return;
-        AddReserveServerRpc();
+        PickupServerRpc(pickupIndex);
     }
 
-    /// <summary>上报使用医疗包</summary>
+    /// <summary>上报投掷手雷：方向由客户端相机算，生成与物理在服务器（M3）</summary>
+    public void RequestThrowGrenade(Vector3 direction)
+    {
+        if (!IsSpawned || _dead.Value) return;
+        if (IsServer) { ServerThrowGrenade(direction); return; }
+        if (!IsOwner) return;
+        ThrowGrenadeServerRpc(direction);
+    }
+
+    /// <summary>上报使用医疗包（数量与回血量由服务器结算）</summary>
     public void RequestHeal()
     {
         if (!IsSpawned || _dead.Value) return;
@@ -213,31 +224,12 @@ public class PlayerCombatNetwork : NetworkBehaviour
         HealServerRpc();
     }
 
-    /// <summary>上报补充医疗包（医疗拾取）。数量由服务器固定发放（1），防客户端自助补给</summary>
-    public void RequestAddMedkit()
+    /// <summary>服务器侧补手雷（波次补给 D7；客户端调用无效）</summary>
+    public void ServerRestockGrenades(int count)
     {
-        if (!IsSpawned) return;
-        if (IsServer) { ServerAddMedkit(); return; }
-        if (!IsOwner) return;
-        AddMedkitServerRpc();
-    }
-
-    /// <summary>上报投掷手雷（M2 只记账；手雷服务器物理属 M3）</summary>
-    public void RequestThrowGrenade()
-    {
-        if (!IsSpawned || _dead.Value) return;
-        if (IsServer) { ServerThrowGrenade(); return; }
-        if (!IsOwner) return;
-        ThrowGrenadeServerRpc();
-    }
-
-    /// <summary>上报补充手雷（手雷拾取）。数量由服务器固定发放（1）</summary>
-    public void RequestAddGrenades()
-    {
-        if (!IsSpawned) return;
-        if (IsServer) { ServerAddGrenades(); return; }
-        if (!IsOwner) return;
-        AddGrenadesServerRpc();
+        if (!IsServer || !_serverInitialized || count <= 0) return;
+        int max = _thrower != null ? _thrower.maxGrenades : 3;
+        _grenades.Value = Mathf.Min(_grenades.Value + count, max);
     }
 
     // ============================================================
@@ -257,19 +249,13 @@ public class PlayerCombatNetwork : NetworkBehaviour
     private void SwitchWeaponServerRpc(int index) => ServerSwitchWeapon(index);
 
     [ServerRpc]
-    private void AddReserveServerRpc() => ServerAddReserve();
-
-    [ServerRpc]
     private void HealServerRpc() => ServerHeal();
 
     [ServerRpc]
-    private void AddMedkitServerRpc() => ServerAddMedkit();
+    private void PickupServerRpc(int pickupIndex) => ServerPickup(pickupIndex);
 
     [ServerRpc]
-    private void ThrowGrenadeServerRpc() => ServerThrowGrenade();
-
-    [ServerRpc]
-    private void AddGrenadesServerRpc() => ServerAddGrenades();
+    private void ThrowGrenadeServerRpc(Vector3 direction) => ServerThrowGrenade(direction);
 
     // ============================================================
     //  服务器权威逻辑
@@ -430,18 +416,69 @@ public class PlayerCombatNetwork : NetworkBehaviour
     }
 
     /// <summary>
-    /// 服务器补备弹（拾取）。数量取服务器侧 WeaponData.ammoPickupAmount，客户端不传数值；
-    /// 另加 0.5s 拾取冷却，避免直接刷 RPC 连续顶满（完整"服务器拾取实体 + 先到先得"属 M3）
+    /// 服务器拾取仲裁（联机 M3，§2.3「拾取=服务器，先到先得」）：
+    /// 客户端只上报"我碰到了第 N 个拾取物"，服务器校验距离 → 检查是否已被领走 → 应用效果 → 广播全端销毁。
+    /// 玩家无法靠伪造 RPC 隔空捡东西：距离校验以服务器上的玩家位置为准，且每个拾取物只能被领一次。
     /// </summary>
-    private void ServerAddReserve()
+    private void ServerPickup(int pickupIndex)
     {
-        if (!IsServer || !_serverInitialized || !PickupCooldownOk()) return;
+        if (!IsServer || !_serverInitialized || _dead.Value) return;
+
+        var registry = PickupRegistry.Instance;
+        if (registry == null) return;
+        var pickup = registry.Get(pickupIndex);
+        if (pickup == null || registry.IsConsumed(pickupIndex)) return;
+
+        // 距离校验（拾取物 Trigger 半径量级；留一点容差覆盖复制位置滞后）
+        if ((pickup.transform.position - transform.position).sqrMagnitude > 16f) return;   // 4m
+
+        registry.MarkConsumed(pickupIndex);
+
+        if (pickup is AmmoPickup) ApplyAmmoPickup();
+        else if (pickup is HealthPickup) ApplyMedkitPickup();
+        else if (pickup is GrenadePickup) ApplyGrenadePickup();
+
+        // 全端销毁 + 拾取音效（ClientsAndHost：主机自身也要执行）
+        PickupConsumedRpc(pickupIndex);
+    }
+
+    /// <summary>拾取物在服务器侧生效：补备弹（数量取服务器配置）</summary>
+    private void ApplyAmmoPickup()
+    {
         int idx = Mathf.Clamp(_weaponIndex.Value, 0, SlotCount - 1);
         var data = GetWeaponData(idx);
         if (data == null) return;
         _slotReserve[idx] = Mathf.Min(_slotReserve[idx] + data.ammoPickupAmount, data.reserveAmmoMax);
         if (idx == _weaponIndex.Value)
             _reserve.Value = _slotReserve[idx];
+    }
+
+    /// <summary>拾取物在服务器侧生效：补医疗包（固定 1 枚）</summary>
+    private void ApplyMedkitPickup()
+    {
+        int max = _playerHealth != null ? _playerHealth.maxMedkits : 5;
+        _medkits.Value = Mathf.Min(_medkits.Value + 1, max);
+    }
+
+    /// <summary>拾取物在服务器侧生效：补手雷（固定 1 枚）</summary>
+    private void ApplyGrenadePickup()
+    {
+        int max = _thrower != null ? _thrower.maxGrenades : 3;
+        _grenades.Value = Mathf.Min(_grenades.Value + 1, max);
+    }
+
+    /// <summary>拾取成功广播：全端销毁该拾取物并播拾取音效</summary>
+    [Rpc(SendTo.ClientsAndHost)]
+    private void PickupConsumedRpc(int pickupIndex)
+    {
+        GameEvents.RaisePickupTaken();
+
+        var registry = PickupRegistry.Instance;
+        if (registry == null) return;
+        registry.MarkConsumed(pickupIndex);
+        var pickup = registry.Get(pickupIndex);
+        if (pickup != null)
+            Destroy(pickup.gameObject);
     }
 
     /// <summary>服务器结算医疗包：耗一枚、回固定血量（回血量取 PlayerHealth 配置）</summary>
@@ -459,40 +496,42 @@ public class PlayerCombatNetwork : NetworkBehaviour
         _health.Value = Mathf.Min(max, _health.Value + healAmount);
     }
 
-    /// <summary>服务器补医疗包（拾取）：固定 1 枚 + 冷却，不看客户端传值</summary>
-    private void ServerAddMedkit()
-    {
-        if (!IsServer || !_serverInitialized || !PickupCooldownOk()) return;
-        int max = _playerHealth != null ? _playerHealth.maxMedkits : 5;
-        _medkits.Value = Mathf.Min(_medkits.Value + 1, max);
-    }
-
-    /// <summary>拾取类请求的服务器冷却（同一玩家 0.5s 内只接受一次）</summary>
-    private bool PickupCooldownOk()
-    {
-        if (Time.time - _lastPickupTime < 0.5f) return false;
-        _lastPickupTime = Time.time;
-        return true;
-    }
-
-    /// <summary>服务器扣手雷：M2 只记账，投掷物本身仍是本地物理（M3 改服务器生成）</summary>
-    private void ServerThrowGrenade()
+    /// <summary>服务器投掷手雷（M3：服务器生成 NetworkObject 并模拟物理，客户端插值跟随）</summary>
+    private void ServerThrowGrenade(Vector3 direction)
     {
         if (!IsServer || !_serverInitialized || _dead.Value) return;
         if (_grenades.Value <= 0) return;
+        if (direction.sqrMagnitude < 0.25f) return;
+
+        var prefab = _thrower != null ? _thrower.grenadePrefab : null;
+        if (prefab == null) return;
+
         _grenades.Value--;
+
+        Vector3 dir = direction.normalized;
+        Vector3 origin = transform.position + Vector3.up * (_thrower != null ? _thrower.throwOriginHeight : 1.5f) + dir * 0.5f;
+
+        var go = Instantiate(prefab, origin, Quaternion.identity);
+        var grenade = go.GetComponent<Grenade>();
+        if (grenade != null)
+            grenade.OwnerId = (int)OwnerClientId;   // 击杀归属（服务器侧结算用）
+
+        var rb = go.GetComponent<Rigidbody>();
+        if (rb != null && _thrower != null)
+        {
+            rb.velocity = dir * _thrower.throwForwardSpeed + Vector3.up * _thrower.throwUpSpeed;
+            rb.angularVelocity = UnityEngine.Random.insideUnitSphere * _thrower.spinSpeed;
+        }
+
+        var netObj = go.GetComponent<NetworkObject>();
+        if (netObj != null)
+            netObj.Spawn();
+        else
+            Debug.LogError("[CombatNet] 手雷预制体缺少 NetworkObject，客户端将看不到投掷物", prefab);
 
         // 投掷动画：本人已本地播放，广播给其他人
         if (_animatorNet != null)
             _animatorNet.BroadcastTrigger(PlayerAnimId.Throw, OwnerClientId);
-    }
-
-    /// <summary>服务器补手雷（拾取）：固定 1 枚 + 冷却（M3 改服务器拾取仲裁后移除本路径）</summary>
-    private void ServerAddGrenades()
-    {
-        if (!IsServer || !_serverInitialized || !PickupCooldownOk()) return;
-        int max = _thrower != null ? _thrower.maxGrenades : 3;
-        _grenades.Value = Mathf.Min(_grenades.Value + 1, max);
     }
 
     /// <summary>服务器权威扣血入口（PlayerHealth 在服务器侧调用）：更新 NetworkVariable 并广播表现</summary>

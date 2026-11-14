@@ -1,13 +1,17 @@
 using System.Collections.Generic;
+using Unity.Netcode;
 using UnityEngine;
 
 /// <summary>
-/// 手雷投掷物（4E）：Rigidbody 抛物线 + 落地弹跳 + 引信计时 → 范围伤害
-/// 只负责逻辑（引信/伤害/回池）；爆炸特效与震屏由 CombatEffectsController 订阅 OnExplosion 表现
-/// 走 ObjectPool 池化；爆炸半径内敌人/玩家均受伤害（按距离线性衰减）
+/// 手雷投掷物（4E → 联机 M3）：Rigidbody 抛物线 + 落地弹跳 + 引信计时 → 范围伤害。
+/// 【联机权威】投掷物由服务器生成（PlayerCombatNetwork.ServerThrowGrenade）并模拟物理；
+/// 客户端副本把 Rigidbody 置为 kinematic，只跟随 NetworkTransform 插值——不自己算物理，
+/// 否则客户端与服务端的落点不同，会出现"我这边炸到你、你那边没事"（R5 手雷物理不确定性）。
+/// 爆炸伤害与击杀归属只在服务器结算；爆炸表现（特效/震屏/音效）走 Rpc 广播到全端。
+/// 【单机回退】未网络生成（IsSpawned=false）时保持原池化行为（ObjectPool 取用/回池）。
 /// </summary>
 [RequireComponent(typeof(Rigidbody))]
-public class Grenade : MonoBehaviour
+public class Grenade : NetworkBehaviour
 {
     [Header("引信")]
     public float fuseTime = 5f;                     // 投出后到爆炸的时间（秒）
@@ -24,13 +28,33 @@ public class Grenade : MonoBehaviour
     private bool _exploded;
     private Rigidbody _rb;
     private bool _grounded;                         // 本物理帧内是否有类地面接触（法线朝上）
+    private bool _networkReplica;                   // 联机客户端副本：只表现、不模拟
 
-    /// <summary>投掷者 PlayerId（联机 M0：击杀归属；GrenadeThrower 出手时写入，未知 -1）</summary>
+    /// <summary>投掷者 PlayerId（联机 M0：击杀归属；服务器生成时写入，未知 -1）</summary>
     [HideInInspector] public int OwnerId = -1;
 
     private void Awake()
     {
         _rb = GetComponent<Rigidbody>();
+    }
+
+    public override void OnNetworkSpawn()
+    {
+        if (!IsServer)
+        {
+            // 客户端副本：不模拟物理，位置完全由 NetworkTransform 驱动
+            _networkReplica = true;
+            if (_rb != null)
+            {
+                _rb.velocity = Vector3.zero;
+                _rb.angularVelocity = Vector3.zero;
+                _rb.isKinematic = true;
+            }
+        }
+        else
+        {
+            _fuseTimer = fuseTime;
+        }
     }
 
     private void OnEnable()
@@ -44,7 +68,7 @@ public class Grenade : MonoBehaviour
 
     private void Update()
     {
-        if (_exploded) return;
+        if (_networkReplica || _exploded) return;
         _fuseTimer -= Time.deltaTime;
         if (_fuseTimer <= 0f)
             Explode();
@@ -52,6 +76,7 @@ public class Grenade : MonoBehaviour
 
     private void FixedUpdate()
     {
+        if (_networkReplica || _rb == null) return;
         // 滚动钳停：接地 + 低速 → 速度/角速直接归零（摩擦力对球体滚动几乎无衰减作用）
         if (_grounded && _rb.velocity.magnitude < groundStopSpeed)
         {
@@ -67,7 +92,7 @@ public class Grenade : MonoBehaviour
     /// </summary>
     private void OnCollisionEnter(Collision collision)
     {
-        if (_rb == null) return;
+        if (_networkReplica || _rb == null) return;
         var enemy = collision.collider.GetComponentInParent<EnemyBase>();
         if (enemy != null)
         {
@@ -79,6 +104,7 @@ public class Grenade : MonoBehaviour
 
     private void OnCollisionStay(Collision collision)
     {
+        if (_networkReplica) return;
         UpdateGrounded(collision);
     }
 
@@ -95,36 +121,57 @@ public class Grenade : MonoBehaviour
         }
     }
 
-    /// <summary>爆炸：范围伤害（敌/我，去重）→ 广播 OnExplosion → 回池</summary>
+    /// <summary>爆炸：服务器范围伤害（敌/我，去重）→ 广播表现 → 销毁/回池</summary>
     public void Explode()
     {
         if (_exploded) return;
         _exploded = true;
         Vector3 pos = transform.position;
 
-        // OverlapSphere 收集半径内碰撞体，同一目标（敌人可能有头/身多个碰撞体）只结算一次
-        var damaged = new HashSet<Object>();
-        var hits = Physics.OverlapSphere(pos, explosionRadius);
-        foreach (var hit in hits)
+        if (!_networkReplica)
         {
-            var enemy = hit.GetComponentInParent<EnemyBase>();
-            var player = enemy == null ? hit.GetComponentInParent<PlayerHealth>() : null;
-            Object target = enemy != null ? (Object)enemy : (Object)player;
-            if (target == null || !damaged.Add(target)) continue;
+            // OverlapSphere 收集半径内碰撞体，同一目标（敌人可能有头/身多个碰撞体）只结算一次
+            var damaged = new HashSet<Object>();
+            var hits = Physics.OverlapSphere(pos, explosionRadius);
+            foreach (var hit in hits)
+            {
+                var enemy = hit.GetComponentInParent<EnemyBase>();
+                var player = enemy == null ? hit.GetComponentInParent<PlayerHealth>() : null;
+                Object target = enemy != null ? (Object)enemy : (Object)player;
+                if (target == null || !damaged.Add(target)) continue;
 
-            // 伤害按爆心到目标最近表面点的距离线性衰减
-            float dist = Vector3.Distance(pos, hit.ClosestPoint(pos));
-            float falloff = Mathf.Clamp01(1f - dist / explosionRadius);
-            float damage = Mathf.Lerp(maxDamage * edgeDamageFactor, maxDamage, falloff);
+                // 伤害按爆心到目标最近表面点的距离线性衰减
+                float dist = Vector3.Distance(pos, hit.ClosestPoint(pos));
+                float falloff = Mathf.Clamp01(1f - dist / explosionRadius);
+                float damage = Mathf.Lerp(maxDamage * edgeDamageFactor, maxDamage, falloff);
 
-            // M0：爆炸伤害带投掷者归属；玩家受击传爆炸位置（受击方向指示器来向）
-            if (enemy != null) enemy.TakeDamage(damage, OwnerId);
-            else player.TakeDamage(damage, pos);
+                // M0：爆炸伤害带投掷者归属；玩家受击传爆炸位置（受击方向指示器来向）
+                if (enemy != null) enemy.TakeDamage(damage, OwnerId);
+                else player.TakeDamage(damage, pos);
+            }
+
+            // M3：位置化噪音——敌人按爆炸点距离判定听觉（比"膨胀玩家噪音半径"更接近真实）
+            GameplayEvents.RaiseExplosionNoise(pos, explosionRadius * 3f);
         }
 
-        // 表现层（特效/震屏/音效 4B）订阅此事件，逻辑层不直接依赖
-        GameEvents.RaiseExplosion(pos);
+        if (IsSpawned)
+        {
+            // 表现层广播（ClientsAndHost：主机自身也要播），随后销毁网络对象
+            ExplosionFxRpc(pos);
+            if (IsServer) NetworkObject.Despawn(true);
+        }
+        else
+        {
+            // 单机回退：本地表现 + 回池
+            GameEvents.RaiseExplosion(pos);
+            ObjectPool.Release(gameObject);
+        }
+    }
 
-        ObjectPool.Release(gameObject);
+    /// <summary>爆炸表现（特效/震屏/音效）：表现层订阅 GameEvents.OnExplosion，逻辑层不直接依赖</summary>
+    [Rpc(SendTo.ClientsAndHost)]
+    private void ExplosionFxRpc(Vector3 pos)
+    {
+        GameEvents.RaiseExplosion(pos);
     }
 }

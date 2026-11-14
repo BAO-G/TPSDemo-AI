@@ -256,6 +256,18 @@ public class NetworkSessionManager : MonoBehaviour
             }
             var wave = GameObject.Find("WaveSystem");
             sb.Append(" | waveActive=").Append(wave != null && wave.activeInHierarchy);
+
+            // M3：敌人副本数量 + 一个样本的复制状态（验证"客户端看不到敌人"是否已解决）
+            var enemies = FindObjectsByType<EnemyNetworkSync>(FindObjectsSortMode.None);
+            sb.Append(" | enemies=").Append(enemies.Length);
+            if (enemies.Length > 0 && enemies[0] != null)
+            {
+                sb.Append(" e0(").Append(enemies[0].name)
+                  .Append(" st=").Append(enemies[0].ReplicatedState)
+                  .Append(" hp=").Append(enemies[0].ReplicatedHealth.ToString("F2"))
+                  .Append(" pos=").Append(enemies[0].transform.position.ToString("F1"))
+                  .Append(')');
+            }
             Debug.Log(sb.ToString());
 
             if (_autoShoot)

@@ -1,9 +1,13 @@
 using UnityEngine;
 
 /// <summary>
-/// 敌人感知组件（阶段6 S2，PHASE6_PLAN §2.2）：FOV 视锥 + 视线 Linecast + 节流轮询
-/// 与 EnemyBase 同物体挂载，由 EnemyBase.Start 注入玩家引用（prefab 不能持场景引用，禁新增 Find）
-/// 行为分层约定（D8）：看见 → Chase/Attack；听到 → Search（S3/S4 接入）
+/// 敌人感知组件（阶段6 S2 → 联机 M3 多目标版）：FOV 视锥 + 视线 Linecast + 节流轮询。
+/// M3 改造：不再是"被注入的单一玩家"，而是每个 tick 遍历 <see cref="PlayerRegistry"/> 的全部存活玩家——
+///   视觉：任一玩家进入视锥且视线通畅 → 看见，并记录**最近的那个**为可见目标（多目标索敌）；
+///   听觉：任一玩家的当前噪音半径覆盖到本敌 → 听见（每个玩家各有自己的噪音发射器，天然按 PlayerId 区分）；
+///   爆炸：订阅 <see cref="GameplayEvents.OnExplosionNoise"/>，按爆炸点到本敌的距离判定——噪音源是爆炸点而不是玩家。
+/// 兼容：仍保留 Init(Transform, PlayerNoiseEmitter) 旧入口（无注册表场景回退单玩家判定，行为等价改造前）。
+/// 行为分层约定（D8）不变：看见 → Chase/Attack；听到 → Search。
 /// </summary>
 public class EnemyPerception : MonoBehaviour
 {
@@ -16,72 +20,147 @@ public class EnemyPerception : MonoBehaviour
 
     private readonly RaycastHit[] _hitBuffer = new RaycastHit[8];   // 非分配射线缓冲（防 GC）
 
-    private Transform _player;
-    private PlayerNoiseEmitter _noise;   // 玩家噪音发射器（Init 注入，可为空=无听觉）
+    // 旧入口（单玩家回退）：注册表不可用时仍按单一玩家判定，保证历史场景/裸测试可用
+    private Transform _legacyPlayer;
+    private PlayerNoiseEmitter _legacyNoise;
+
     private float _timer;
     private bool _visible;
+    private Transform _visibleTarget;    // 最近可见玩家（M3 多目标）
     private Vector3 _lastKnownPos;
     private float _lastSeenTime;
     private bool _hasSeen;
     private bool _heard;
-    private bool _hasIntel;   // 是否获得过任何情报（看见或听到）——Search 锚点选择用，防从未接触时误以 Vector3.zero 为目标
+    private bool _hasIntel;              // 是否获得过任何情报（看见/听到/爆炸）——Search 锚点选择用
+    private Vector3 _blastIntelPos;      // 爆炸噪音情报（优先于玩家位置，一次性消费）
+    private bool _hasBlastIntel;
 
-    /// <summary>当前是否看见玩家（视锥内 + 视线通）</summary>
+    /// <summary>当前是否看见任意玩家（视锥内 + 视线通）</summary>
     public bool CanSeePlayer => _visible;
-    /// <summary>本 tick 是否听见玩家（距离 < 玩家噪音半径；行为分层：听见→Search，看见→Chase）</summary>
+    /// <summary>最近可见玩家（多目标索敌用；不可见时为 null）</summary>
+    public Transform VisibleTarget => _visibleTarget;
+    /// <summary>本 tick 是否听见任意玩家（距离 &lt; 该玩家噪音半径）</summary>
     public bool HeardPlayer => _heard;
-    /// <summary>是否获得过任何情报（看见或听到过玩家）</summary>
+    /// <summary>是否获得过任何情报（看见/听到/爆炸）</summary>
     public bool HasIntel => _hasIntel;
-    /// <summary>最后已知玩家位置（可见或听到时每 tick 刷新）</summary>
+    /// <summary>最后已知位置（可见/听到时刷新；爆炸时取爆炸点）</summary>
     public Vector3 LastKnownPlayerPos => _lastKnownPos;
     /// <summary>上次看见玩家至今的秒数（从未见过为 ∞）</summary>
     public float TimeSinceSeen => _hasSeen ? Time.time - _lastSeenTime : float.PositiveInfinity;
 
-    /// <summary>由 EnemyBase.Start 注入玩家引用与噪音发射器</summary>
+    /// <summary>旧入口：由 EnemyBase.Start 注入单玩家引用与噪音发射器（无注册表时回退用）</summary>
     public void Init(Transform player, PlayerNoiseEmitter noise)
     {
-        _player = player;
-        _noise = noise;
+        _legacyPlayer = player;
+        _legacyNoise = noise;
+    }
+
+    private void OnEnable()
+    {
+        // M3：爆炸噪音按位置判定（服务器侧才有敌人，客户端此组件被 EnemyNetworkSync 禁用）
+        GameplayEvents.OnExplosionNoise += HandleExplosionNoise;
+    }
+
+    private void OnDisable()
+    {
+        GameplayEvents.OnExplosionNoise -= HandleExplosionNoise;
+    }
+
+    private void HandleExplosionNoise(Vector3 pos, float radius)
+    {
+        if (Vector3.Distance(transform.position, pos) > radius) return;
+        _blastIntelPos = pos;
+        _hasBlastIntel = true;
+        _hasIntel = true;
     }
 
     private void Update()
     {
-        if (_player == null)
-            return;
-
         _timer -= Time.deltaTime;
         if (_timer > 0f)
             return;
         _timer = perceptionTick;
 
-        // 听觉：与玩家距离 < 当前噪音半径即听见（含开枪/爆炸的瞬时大半径）
         _heard = false;
-        if (_noise != null)
+        _visibleTarget = null;
+        _visible = false;
+
+        var registry = PlayerRegistry.Instance;
+        if (registry != null && registry.Players.Count > 0)
         {
-            float noiseRadius = _noise.CurrentNoiseRadius;
-            if (noiseRadius > 0f &&
-                Vector3.Distance(transform.position, _player.position) < noiseRadius)
+            float nearestVisibleSqr = float.MaxValue;
+            foreach (var player in registry.Players)
             {
-                _heard = true;
-                _hasIntel = true;
-                _lastKnownPos = _player.position;
+                if (player == null || !player.IsAlive) continue;
+
+                // 听觉：该玩家自己的噪音半径（每人一个发射器，天然按 PlayerId 区分）
+                var noise = player.NoiseEmitter;
+                if (noise != null)
+                {
+                    float radius = noise.CurrentNoiseRadius;
+                    if (radius > 0f && (player.transform.position - transform.position).sqrMagnitude < radius * radius)
+                    {
+                        _heard = true;
+                        _hasIntel = true;
+                        _lastKnownPos = player.transform.position;
+                    }
+                }
+
+                // 视觉：取最近的可视玩家作为当前目标
+                if (!CheckSight(player.transform)) continue;
+                float sqr = (player.transform.position - transform.position).sqrMagnitude;
+                if (sqr < nearestVisibleSqr)
+                {
+                    nearestVisibleSqr = sqr;
+                    _visibleTarget = player.transform;
+                }
+            }
+            _visible = _visibleTarget != null;
+        }
+        else if (_legacyPlayer != null)
+        {
+            // 回退：单玩家判定（与改造前一致）
+            if (_legacyNoise != null)
+            {
+                float radius = _legacyNoise.CurrentNoiseRadius;
+                if (radius > 0f && (transform.position - _legacyPlayer.position).magnitude < radius)
+                {
+                    _heard = true;
+                    _hasIntel = true;
+                    _lastKnownPos = _legacyPlayer.position;
+                }
+            }
+            if (CheckSight(_legacyPlayer))
+            {
+                _visible = true;
+                _visibleTarget = _legacyPlayer;
             }
         }
 
-        _visible = CheckSight();
-        if (_visible)
+        if (_visible && _visibleTarget != null)
         {
-            _lastKnownPos = _player.position;
+            _lastKnownPos = _visibleTarget.position;
             _lastSeenTime = Time.time;
             _hasSeen = true;
             _hasIntel = true;
         }
     }
 
-    /// <summary>视觉判定：距离 ≤ sightRange 且玩家在 FOV 视锥内（水平夹角）且视线无遮挡</summary>
-    private bool CheckSight()
+    /// <summary>取一次爆炸情报（消费式：取走后清空，避免敌人反复被同一枚手雷钉在同一搜索中心）</summary>
+    public bool TryTakeBlastIntel(out Vector3 pos)
     {
-        Vector3 toPlayer = _player.position - transform.position;
+        pos = _blastIntelPos;
+        if (!_hasBlastIntel) return false;
+        _hasBlastIntel = false;
+        return true;
+    }
+
+    /// <summary>视觉判定：距离 ≤ sightRange 且目标在 FOV 视锥内（水平夹角）且视线无遮挡</summary>
+    private bool CheckSight(Transform target)
+    {
+        if (target == null) return false;
+
+        Vector3 toPlayer = target.position - transform.position;
         toPlayer.y = 0f;   // 水平化，避免俯仰角干扰视锥判定
         float dist = toPlayer.magnitude;
         if (dist > sightRange)
@@ -99,8 +178,8 @@ public class EnemyPerception : MonoBehaviour
         // 射线用 RaycastNonAlloc + 跳过自身碰撞体——动画中头球可能包住射线起点，
         // 普通.Raycast 会"打中自己头部@0m"而误判遮挡（诊断实录 DIAG_1），必须排除自身
         Vector3 origin = transform.position + Vector3.up * 1.5f;
-        Vector3 target = _player.position + Vector3.up * 0.5f;
-        Vector3 dir = target - origin;
+        Vector3 aim = target.position + Vector3.up * 0.5f;
+        Vector3 dir = aim - origin;
         float losDist = dir.magnitude;
         if (losDist < 0.05f)
             return true;

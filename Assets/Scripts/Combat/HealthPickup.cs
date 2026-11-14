@@ -13,6 +13,17 @@ public class HealthPickup : MonoBehaviour
     {
         if (!other.CompareTag("Player")) return;
 
+        // 联机 M3：服务器仲裁（先到先得），客户端只上报索引
+        var identity = other.GetComponent<PlayerIdentity>();
+        var combat = identity != null ? identity.Combat : null;
+        if (combat != null && combat.IsNetworked)
+        {
+            var registry = PickupRegistry.Instance;
+            if (registry != null)
+                combat.RequestPickup(registry.IndexOf(this));
+            return;
+        }
+
         var playerHealth = other.GetComponent<PlayerHealth>();
         if (playerHealth == null) return;
 
@@ -22,6 +33,8 @@ public class HealthPickup : MonoBehaviour
 
     private void Awake()
     {
+        PickupRegistry.EnsureInstance().Register(this);   // 联机仲裁索引
+
         // 确保有 Trigger Collider
         var col = GetComponent<Collider>();
         if (col == null)

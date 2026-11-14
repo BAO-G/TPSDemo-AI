@@ -125,6 +125,7 @@
 | **M2 战斗同步** | 射击 ServerRpc + 服务器结算；血量/弹药/死亡 NetworkVariable；武器切换同步；**玩家快照结构落地**。**M0 审查补充（2026-11-14）**：PlayerNoiseEmitter 仍订阅不带身份的 GameEvents.OnPlayerShot（注释直言"枪声源就是玩家自身"），联机后远程玩家开枪会误膨胀本地玩家噪音半径——本阶段先切订阅 GameplayEvents.OnPlayerShot（带 PlayerId 过滤）作过渡，M3 彻底重构为感知查询注册表 | 双端互射目标、伤害一致 | M1 |
 | ~~M2 完成记录（2026-11-14 深夜）~~ | 见 DEVLOG「联机 M2：战斗同步」。`PlayerCombatNetwork` 承担全部战斗权威（8 个 NetworkVariable + ServerRpc/ClientRpc 双通道 + 快照采集）；PlayerNoiseEmitter 身份订阅与 DamageIndicatorUI 身份过滤同步关闭；**M2 遗留到 M3**：手雷投掷物仍本地物理（服务器只记数）、客户端仍无敌人目标；**遗留到 M4**：出生点分派、断线恢复流程与稳定身份键 | ✅ 0 错 0 警 + 双实例双向伤害一致 + 快照采集实证 | — |
 | **M3 AI 与波次多人化** | 敌人服务器独占 + 多目标感知/噪音；波次 NetworkObject.Spawn + Hunt 锚点分派；手雷服务器物理；拾取仲裁 | 2 人完整打完一局波次 | M2 |
+| ~~M3 完成记录（2026-11-15 凌晨）~~ | 见 DEVLOG「联机 M3：AI 与波次多人化」。敌人加 NetworkObject/NetworkTransform/EnemyNetworkSync 并注册到 DefaultNetworkPrefabs；客户端禁 AI/感知/NavMeshAgent 只做跟随；多目标索敌 + 位置化爆炸噪音；手雷服务器生成与模拟；PickupRegistry 索引 + 服务器距离校验的先到先得仲裁。**M3 遗留到 M4**：客户端波次 UI（波号/阶段/倒计时）未同步；**遗留到 M5**：客户端本地曳光预测、敌人按状态切动画层、手雷/敌人的带宽实测 | ✅ 0 错 0 警 + 客户端可见敌人移动/血量/状态 + 波次推进 + 手雷服务器生成 + 拾取仲裁 | — |
 | **M4 流程与 UX** | 联机大厅 UI；暂停菜单改造（去 timeScale）；**倒地/救援系统（D15：倒地状态+队友交互扶起+全员倒地判负）**；记分板；断线重连 | 全流程多人闭环 | M3 |
 | **M5 强化收官** | 插值调优、带宽审计、服务器校验加固、双实例回归矩阵（Multiplayer Play Mode） | 性能与稳定性达标 | M4 |
 

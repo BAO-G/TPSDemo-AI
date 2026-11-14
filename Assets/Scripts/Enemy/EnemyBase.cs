@@ -97,6 +97,11 @@ public class EnemyBase : MonoBehaviour
     public EnemyState State => _state;
     /// <summary>是否已死亡（波次生成器存活判定用——尸体延迟销毁期间 activeInHierarchy 仍为 true，不可用）</summary>
     public bool IsDead => _isDead;
+    /// <summary>当前血量占比（联机 M3：客户端血条读服务器复制值前，用于服务器侧采集）</summary>
+    public float HealthRatio => maxHealth > 0f ? Mathf.Clamp01(_currentHealth / maxHealth) : 0f;
+
+    // 联机 M3：网络同步组件（可为空=单机），负责把状态/血量推给客户端、把触发动画广播出去
+    private EnemyNetworkSync _net;
 
     /// <summary>
     /// 波次生成器注入 Hunt 情报锚点（阶段6 D8，替代已删除的 huntPlayer 字段）：实例化后同帧直赋安全。
@@ -123,6 +128,7 @@ public class EnemyBase : MonoBehaviour
         _currentHealth = maxHealth;
         _navAgent = GetComponent<NavMeshAgent>();
         _animator = GetComponentInChildren<Animator>();
+        _net = GetComponent<EnemyNetworkSync>();
 
         // 初始化为负值，避免首帧攻击要等 1 秒冷却
         _lastAttackTime = -attackCooldown;
@@ -144,6 +150,9 @@ public class EnemyBase : MonoBehaviour
         _strafeTimer = strafeSwitchInterval;
 
         SetupHeadPart();
+
+        // 联机 M3：OnNetworkSpawn 早于 Start，血量初值此时才确定——补推一次给客户端（否则副本血条恒为 0）
+        _net?.PushHealth();
     }
 
     /// <summary>头部部位碰撞体（4C 部位伤害）：人形 Avatar 时在 Head 骨骼挂球形碰撞体 + EnemyPart 标记
@@ -172,8 +181,29 @@ public class EnemyBase : MonoBehaviour
     }
 
     /// <summary>
+    /// 多目标选择（M3）：感知到的最近可见玩家优先（真人多目标索敌）；
+    /// 否则当前目标死亡/丢失时回到注册表的最近存活玩家。
+    /// 单机只有一名玩家时该逻辑退化为原行为。
+    /// </summary>
+    private void RefreshTarget()
+    {
+        if (_perception != null && _perception.VisibleTarget != null)
+        {
+            if (_playerTransform != _perception.VisibleTarget)
+            {
+                _playerTransform = _perception.VisibleTarget;
+                _playerHealth = _playerTransform.GetComponent<PlayerHealth>();
+            }
+            return;
+        }
+
+        if (_playerTransform == null || _playerHealth == null || _playerHealth.CurrentHealth <= 0f)
+            TryAcquirePlayer();
+    }
+
+    /// <summary>
     /// 从注册表获取目标玩家（M0，B1/B4）：取最近存活玩家并缓存引用。
-    /// M0 单机仅一名玩家，行为与旧 FindWithTag 等价；M3 多目标化时在此扩展仇恨选择。
+    /// M0 单机仅一名玩家，行为与旧 FindWithTag 等价；M3 由 RefreshTarget 在其上做多目标切换。
     /// </summary>
     private void TryAcquirePlayer()
     {
@@ -199,6 +229,9 @@ public class EnemyBase : MonoBehaviour
         {
             return;
         }
+
+        // M3 多目标：有可见玩家就切到它；当前目标死亡/失效则回到最近存活玩家
+        RefreshTarget();
 
         // 未找到玩家（注册表无存活玩家）时每帧重试获取；仍无则保持巡逻（与旧版一致）
         if (_playerTransform == null)
@@ -392,10 +425,17 @@ public class EnemyBase : MonoBehaviour
         }
     }
 
-    /// <summary>搜索锚点：有情报=最后已知玩家位置；无情报=当前位置（就近搜索，绝不使用实时位置/世界原点）</summary>
+    /// <summary>搜索锚点：爆炸情报优先（一次性），其次最后已知玩家位置，无情报则当前位置</summary>
     private Vector3 GetSearchAnchor()
     {
-        return _perception != null && _perception.HasIntel ? _perception.LastKnownPlayerPos : transform.position;
+        if (_perception != null)
+        {
+            if (_perception.TryTakeBlastIntel(out var blastPos))
+                return blastPos;
+            if (_perception.HasIntel)
+                return _perception.LastKnownPlayerPos;
+        }
+        return transform.position;
     }
 
     /// <summary>
@@ -633,6 +673,7 @@ public class EnemyBase : MonoBehaviour
         {
             _animator.SetTrigger("Fire");
         }
+        _net?.BroadcastFire();   // 联机 M3：客户端副本同步开火动作
 
         // 广播敌人开枪事件（音效/受击方向订阅）
         GameEvents.RaiseEnemyShot(transform.position);
@@ -710,6 +751,8 @@ public class EnemyBase : MonoBehaviour
 
         // 受击时播放 hit reaction 动画（UpperBody 层 HitReaction 状态）
         _animator?.SetTrigger("Hit");
+        _net?.BroadcastHit();   // 联机 M3：客户端副本同步受击动作
+        _net?.PushHealth();     // 联机 M3：血条数据
 #if UNITY_EDITOR
         Debug.Log($"<color=red>💥 {gameObject.name} 受到 {amount} 伤害！剩余血量 {_currentHealth}</color>");
 #endif
@@ -748,6 +791,7 @@ public class EnemyBase : MonoBehaviour
             _animator.SetFloat("Speed", 0f);
             _animator.SetTrigger("Died");
         }
+        _net?.BroadcastDeath();   // 联机 M3：客户端副本同步死亡动作 + 隐藏血条
 
         // 禁用导航与全部碰撞体，尸体静置不参与玩法
         if (_navAgent != null)
@@ -758,6 +802,10 @@ public class EnemyBase : MonoBehaviour
         foreach (var col in GetComponentsInChildren<Collider>())
             col.enabled = false;
 
-        Destroy(gameObject, corpseDuration);
+        // 联机：尸体保留期结束后由网络层 Despawn（客户端副本随之销毁）；单机直接 Destroy
+        if (_net != null && _net.IsSpawned)
+            _net.ScheduleDespawn(corpseDuration);
+        else
+            Destroy(gameObject, corpseDuration);
     }
 }

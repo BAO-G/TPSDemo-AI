@@ -1864,10 +1864,90 @@ Play 验证时发现进入 Play 约 1 分钟后 `GameManager.State` 已是 `Game
 
 ---
 
+## 联机 M3：AI 与波次多人化（2026-11-15 凌晨）
+
+> **实施基准**：[MULTIPLAYER_PLAN.md](MULTIPLAYER_PLAN.md) v1.2 M3 节 | **分支**：`feature/multiplayer`
+> **目标**：敌人服务器独占 + NetworkObject.Spawn；多目标感知；噪音按 PlayerId；波次 Hunt 锚点按玩家分派；
+> 手雷服务器物理；拾取仲裁。**安全前置**：仍只走 127.0.0.1 回环，未新增任何外联依赖。
+
+### 架构落地
+
+| 模块 | 实现 |
+|------|------|
+| 敌人网络化 | 三个敌人预制体（Soldier/Scout/Heavy）加 `NetworkObject` + `NetworkTransform` + `EnemyNetworkSync`；`EnemyWaveGenerator` 改为 `Instantiate → NetworkObject.Spawn()`，客户端收到副本 |
+| 服务器独占模拟 | 客户端副本在 `OnNetworkSpawn` 里禁用 `EnemyBase` / `EnemyPerception` / `NavMeshAgent`——AI、寻路、感知、伤害只在服务器跑；`EnemyWaveGenerator` 自身 `IsServer` 门控（纯客户端不刷怪） |
+| 复制内容分层 | 位置/朝向 → NetworkTransform（服务器权威，位置阈值 0.01 / 旋转阈值 1°）；状态/血量/速度/死亡 → NetworkVariable（等值不复制）；开火/受击/死亡动作 → `Rpc(SendTo.NotServer)`（主机本地已播，不重复下发） |
+| 多目标感知 | `EnemyPerception` 每 tick 遍历 `PlayerRegistry` 全部存活玩家：任一进入视锥+视线通畅 → 看见，取**最近者**为 `VisibleTarget`；任一玩家的噪音半径覆盖本敌 → 听见；`EnemyBase.RefreshTarget` 有可见目标就切换、目标死亡则回最近存活玩家 |
+| 噪音按玩家 | 每个玩家自己的 `PlayerNoiseEmitter`，听觉判定按该玩家的半径与位置——远程玩家开枪只让**他自己**的位置成为声源 |
+| 位置化爆炸噪音 | 新增 `GameplayEvents.OnExplosionNoise(pos, radius)`：手雷在服务器爆炸时广播，敌人按"爆炸点到自己的距离"判断是否听见，Search 锚点取爆炸点（一次性消费）。替代旧的"膨胀某玩家噪音半径"近似 |
+| 波次 Hunt 锚点分派 | 每个敌人出生时用蓄水池抽样从存活玩家中等概率取一名作为 Hunt 锚点——多人时敌人分散扑不同玩家，不挤同一人；出生点按"到最近玩家的距离"筛选 |
+| 手雷服务器物理 | 客户端只上报方向（`RequestThrowGrenade(dir)`）；服务器 `Instantiate + Rigidbody 初速 + NetworkObject.Spawn()`，客户端副本 `isKinematic` 只跟随 NetworkTransform；爆炸伤害/击杀归属只在服务器结算，表现走 `Rpc(SendTo.ClientsAndHost)` 后 `Despawn(true)` |
+| 拾取仲裁 | 新增 `PickupRegistry`（按 类型名+坐标 确定性排序，两端索引一致）+ `RequestPickup(index)`：服务器校验距离（≤4m）与"是否已被领走"，先到先得，成功后 `PickupConsumedRpc` 全端销毁。拾取物效果全部服务器发放（备弹取 `WeaponData.ammoPickupAmount`、医疗包/手雷固定 1） |
+| 尸体生命周期 | 服务器 `Die()` 后不再直接 Destroy，改由 `EnemyNetworkSync.ScheduleDespawn(corpseDuration)` 到点 `Despawn(true)`——客户端副本随之下线，不会残留 |
+
+### 新增文件（2）
+
+| 文件 | 职责 |
+|------|------|
+| `Scripts/Net/EnemyNetworkSync.cs` | 敌人网络同步：状态/血量/速度/死亡 NetworkVariable + 触发动画 Rpc + 客户端模拟禁用 + 尸体延时 Despawn |
+| `Scripts/Net/PickupRegistry.cs` | 拾取物确定性索引表（两端一致）+ 已领走集合，供服务器仲裁 |
+
+### 修改文件（14）
+
+| 文件 | 改动 |
+|------|------|
+| `EnemyPerception.cs` | 单玩家 → 多目标遍历（视觉取最近可见、听觉按各玩家噪音、爆炸按位置）；保留 `Init(Transform, PlayerNoiseEmitter)` 旧入口作无注册表回退 |
+| `EnemyBase.cs` | 新增 `RefreshTarget()` 多目标切换、`HealthRatio` 对外、爆炸情报优先作搜索锚点、开火/受击/死亡推送网络事件、尸体改网络 Despawn |
+| `EnemyWaveGenerator.cs` | 服务器门控、`NetworkObject.Spawn()`、Hunt 锚点按玩家随机分派、出生点按"到最近玩家距离"筛选 |
+| `Grenade.cs` | 改 `NetworkBehaviour`：服务器生成/模拟，客户端 kinematic 跟随；爆炸 `Rpc(ClientsAndHost)` + `Despawn(true)`；单机保留池化回退 |
+| `GrenadeThrower.cs` | 联机只上报方向（生成在服务器）；手雷数只允许服务器发放 |
+| `PlayerCombatNetwork.cs` | 新增拾取仲裁 `RequestPickup`/`PickupConsumedRpc` 与手雷服务器生成；补给类 ServerRpc 全部删除（只剩拾取仲裁一条入口） |
+| `AmmoPickup/HealthPickup/GrenadePickup.cs` | 联机改上报索引（服务器仲裁），单机保留原本地逻辑 |
+| `GameplayEvents.cs` | 新增 `OnExplosionNoise(pos, radius)`（只增不改） |
+| `PlayerNoiseEmitter.cs` | 移除爆炸订阅（改由位置化噪音）；保留按 PlayerId 过滤的枪声 |
+| `PlayerHealth/FirearmWeapon.cs` | 联机下本地直改血量/备弹的路径关闭（只能服务器发放） |
+| `NetworkSessionManager.cs` | 探针增加敌人副本数量与样本状态 |
+| 预制体 ×4 + `DefaultNetworkPrefabs.asset` | 敌人/手雷加网络组件并注册为网络预制体 |
+
+### 验证记录（编辑器 Host + 独立构建 Join 127.0.0.1）
+
+| 检查点 | 结果 |
+|--------|------|
+| 编译 | 0 错 0 警 ✅ |
+| 构建 | 223.66 MB，0 error / 10 warning（liltoon 既有项）✅ |
+| 敌人网络生成 | 首波 8 个敌人全部 `IsSpawned=True`，AI 状态 Hunt/Search/Attack 正常推进 ✅ |
+| 客户端可见敌人 | 客户端 `enemies=8`，位置随服务器移动（z −72.3 → −61.2 → −50.3），状态与血量复制一致 ✅ |
+| 敌人血量复制 | 服务器把 8 个敌人各打掉 50% → 客户端样本 `hp=0.50`（修复前恒为 0，见坑 97）✅ |
+| 多目标索敌 | 敌人打死主机玩家后自动转火客户端（客户端 hp 100→83）✅ |
+| 敌人攻击远程玩家 | 客户端被服务器敌人攻击，血量经 NetworkVariable 到达客户端 ✅ |
+| 波次推进 | wave1 全灭 → `Spawning wave=2`，客户端同步看到第二波 8 个敌人（新 hp=1.00）✅ |
+| 手雷服务器物理 | 投掷 → 服务器 `Spawn`（`spawned=True pos=(0,1.6,-14.5)`，数量 3→2）→ 5s 引信后爆炸并 Despawn（active=0）✅ |
+| 拾取仲裁 | 走到医疗包上 → `medkits 3→4`（服务器固定 +1）→ 拾取物全端销毁（2→1，consumed[idx]=True）✅ |
+| 截图 | `Assets/Screenshots/M3_enemy_networked_wave.png` |
+
+### 坑（M3 新增）
+
+| # | 现象 | 根因与修法 |
+|---|------|-----------|
+| **97** | 客户端敌人血条恒为空（`ReplicatedHealth=0`） | `EnemyNetworkSync.OnNetworkSpawn` 早于 `EnemyBase.Start`，此时 `_currentHealth` 尚未初始化为 maxHealth → 推送了 0。**修法：`EnemyBase.Start` 末尾补一次 `PushHealth()`**（与 M2 的坑 94 同源：OnNetworkSpawn 早于 Start） |
+| **98** | 手写 YAML 加的 `NetworkObject` 的 `GlobalObjectIdHash` 一直是 0 | Unity 不会在导入时自动补该字段（只有 `OnValidate` 会算）。哈希为 0 时网络预制体查表会撞车/失败。**修法：编辑器里反射调用 `NetworkObject.OnValidate()`（非公开）+ `SetDirty` + `SaveAssets` 把哈希烘进资产** |
+| **99** | 手雷既池化又要网络生成 → 冲突 | `NetworkObject` 不能"既在池里复用又 Spawn/Despawn"（Despawn 后对象身份/观察者状态不干净）。**修法：网络路径改 `Instantiate + Spawn + Despawn(true)`，池化只留给单机回退** |
+| **100** | 客户端敌人会自己跑/自己打人（AI 双跑） | 客户端副本必须禁掉 `EnemyBase` / `EnemyPerception` / `NavMeshAgent`；注意禁用要在 `OnNetworkSpawn`（早于 Start）完成，否则 `Start` 仍会执行一次感知注入与导航初始化 |
+
+### 已知限制（排期在后续阶段）
+
+- **客户端无波次 UI**：`WaveSystem` 在客户端被门控关闭，波次横幅/倒计时不显示；流程态（波号/阶段/倒计时）NetworkVariable 同步属 M4
+- **客户端不生成敌人头部碰撞体**：`SetupHeadPart` 在服务器才有，客户端准星不区分头/身（只影响准星提示，伤害判定在服务器，不受影响）
+- **客户端无本地曳光/弹着预测**（M2 遗留）：命中表现等服务器 Rpc，局域网 1~5ms 无感，公网需 M5 评估
+- **拾取物索引依赖静态摆放**：按 (类型, 坐标) 排序，若将来动态生成/移动拾取物需改为带 NetworkObject 的实体
+- **敌人状态 NetworkVariable 仅用于观测**：客户端表现由速度与触发器驱动，尚未做"按状态切动画层"（M5 可细化）
+
+---
+
 ## 下一阶段
 
 > **联机改造已立项（2026-11-14）**：项目方向变更为联网多人（学习目的），规划基准迁移至 [MULTIPLAYER_PLAN.md](MULTIPLAYER_PLAN.md) v1.2（D14 ListenServer+NGO+**Unity Transport 直连**——原 Relay/Lobby 已于当日晚因国内访问不确定性修订放弃 / D15 击倒可救 / D16 单机=1人房间 / D17 六人上限），开发分支 `feature/multiplayer`。单机阶段 4A~4F、阶段5、阶段6 已全部完成；4B 音效因 fal.ai Key 未配置长期挂起。
-> 联机执行顺序：**M0 解耦地基（2026-11-14 完成）** → **M1 会话与移动（2026-11-14 完成）** → **M2 战斗同步（2026-11-14 完成）** → **M3 AI 与波次多人化**（敌人服务器独占 + NetworkObject.Spawn + 多目标感知 + 手雷服务器物理 + 拾取仲裁）→ **M4 流程与 UX（含 D15 倒地救援）** → **M5 强化收官**。
+> 联机执行顺序：**M0 解耦地基（2026-11-14 完成）** → **M1 会话与移动（2026-11-14 完成）** → **M2 战斗同步（2026-11-14 完成）** → **M3 AI 与波次多人化（2026-11-15 完成）** → **M4 流程与 UX**（大厅 UI / 去 timeScale 暂停 / 记分板 / 断线重连 / D15 倒地救援）→ **M5 强化收官**。
 
 > **历史规划基准**：[DEVELOPMENT_PLAN.md](file:///k:/Unity/UnityProject/AI%20Test/Assets/DEVELOPMENT_PLAN.md)（2026-09-06 创建）——总规划（D1~D17）、差距分析、接口定义、测试策略。
 > **阶段5 实施基准（2026-09-30 已确认）**：[PHASE5_PLAN.md](file:///k:/Unity/UnityProject/AI%20Test/Assets/PHASE5_PLAN.md)——决策 D5~D7、WaveConfig 数据设计、S1~S6 实施步骤。

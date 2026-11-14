@@ -26,6 +26,13 @@ public static class GameplayEvents
     /// <summary>敌人受击（攻击者 PlayerId，未知 -1；位置）</summary>
     public static event Action<int, Vector3> OnEnemyDamaged;
 
+    // ===== 世界噪音（联机 M3）=====
+    /// <summary>
+    /// 位置化噪音（爆炸位置, 半径）：听觉不再以"某个玩家的噪音半径"近似，
+    /// 而是让敌人按噪声源的实际位置判定——手雷在谁附近炸、敌人就调查哪里（M3）。
+    /// </summary>
+    public static event Action<Vector3, float> OnExplosionNoise;
+
     // ===== Raise 方法（内部 null 检查，命名 Raise{事件名去掉On}） =====
 
     public static void RaisePlayerShot(int playerId, Vector3 pos, string weaponName) => OnPlayerShot?.Invoke(playerId, pos, weaponName);
@@ -37,4 +44,6 @@ public static class GameplayEvents
     public static void RaiseEnemyKilled(int killerId, Vector3 pos) => OnEnemyKilled?.Invoke(killerId, pos);
 
     public static void RaiseEnemyDamaged(int attackerId, Vector3 pos) => OnEnemyDamaged?.Invoke(attackerId, pos);
+
+    public static void RaiseExplosionNoise(Vector3 pos, float radius) => OnExplosionNoise?.Invoke(pos, radius);
 }

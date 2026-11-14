@@ -10,6 +10,17 @@ public class AmmoPickup : MonoBehaviour
     {
         if (!other.CompareTag("Player")) return;
 
+        // 联机 M3：拾取改服务器仲裁——本地只上报"碰到了第几个拾取物"，先到先得由服务器判定
+        var identity = other.GetComponent<PlayerIdentity>();
+        var combat = identity != null ? identity.Combat : null;
+        if (combat != null && combat.IsNetworked)
+        {
+            var registry = PickupRegistry.Instance;
+            if (registry != null)
+                combat.RequestPickup(registry.IndexOf(this));
+            return;
+        }
+
         var weaponManager = other.GetComponent<WeaponManager>();
         if (weaponManager == null || weaponManager.weaponHolder == null) return;
 
@@ -24,6 +35,8 @@ public class AmmoPickup : MonoBehaviour
 
     private void Awake()
     {
+        PickupRegistry.EnsureInstance().Register(this);   // 联机仲裁索引
+
         // 确保有 Collider 组件且为 Trigger
         var col = GetComponent<Collider>();
         if (col == null)

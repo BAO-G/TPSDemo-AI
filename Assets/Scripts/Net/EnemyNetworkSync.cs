@@ -1,0 +1,206 @@
+using System.Collections;
+using Unity.Netcode;
+using UnityEngine;
+using UnityEngine.AI;
+
+/// <summary>
+/// 敌人网络同步（联机 M3，MULTIPLAYER_PLAN §3/§4.1）：
+///   **服务器独占模拟**——敌人 AI（NavMesh 寻路/感知/状态机/伤害）只在服务器跑；
+///   客户端副本禁掉 EnemyBase/EnemyPerception/NavMeshAgent，位置由 NetworkTransform 跟随，
+///   动画由 状态+速度 NetworkVariable 与 触发型 Rpc（开火/受击/死亡）驱动。
+/// 复制内容：
+///   · 位置/朝向 → NetworkTransform（服务器权威）
+///   · 状态/血量/移动速度/死亡 → NetworkVariable（低频，只在变化时产生流量）
+///   · 开火/受击/死亡动作 → Rpc（一次性事件，必须可靠到达）
+/// 联机学习点：AI 这类"决定胜负的模拟"必须单点执行——两端各跑一套会出现
+/// 敌人走位不同、伤害翻倍、血量不一致；客户端只做表现层的"跟随 + 动画重放"。
+/// </summary>
+public class EnemyNetworkSync : NetworkBehaviour
+{
+    private readonly NetworkVariable<byte> _state =
+        new NetworkVariable<byte>(0, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Server);
+    private readonly NetworkVariable<float> _healthRatio =
+        new NetworkVariable<float>(1f, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Server);
+    private readonly NetworkVariable<float> _speed =
+        new NetworkVariable<float>(0f, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Server);
+    private readonly NetworkVariable<bool> _dead =
+        new NetworkVariable<bool>(false, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Server);
+
+    private EnemyBase _enemy;
+    private EnemyPerception _perception;
+    private Animator _animator;
+    private EnemyHealthBar _healthBar;
+    private NavMeshAgent _agent;
+
+    /// <summary>当前复制状态（调试/自动化探针用）</summary>
+    public int ReplicatedState => _state.Value;
+    /// <summary>当前复制血量比例</summary>
+    public float ReplicatedHealth => _healthRatio.Value;
+    /// <summary>客户端收到的触发型动画次数（调试/自动化验收观测）</summary>
+    public int TriggerCount { get; private set; }
+
+    private void Awake()
+    {
+        _enemy = GetComponent<EnemyBase>();
+        _perception = GetComponent<EnemyPerception>();
+        _animator = GetComponentInChildren<Animator>();
+        _healthBar = GetComponent<EnemyHealthBar>();
+        _agent = GetComponent<NavMeshAgent>();
+    }
+
+    public override void OnNetworkSpawn()
+    {
+        _state.OnValueChanged += HandleStateChanged;
+        _healthRatio.OnValueChanged += HandleHealthChanged;
+        _dead.OnValueChanged += HandleDeadChanged;
+
+        if (IsServer)
+        {
+            if (_enemy != null)
+            {
+                _state.Value = (byte)_enemy.State;
+                _healthRatio.Value = _enemy.HealthRatio;
+            }
+        }
+        else
+        {
+            DisableLocalSimulation();
+        }
+    }
+
+    public override void OnNetworkDespawn()
+    {
+        _state.OnValueChanged -= HandleStateChanged;
+        _healthRatio.OnValueChanged -= HandleHealthChanged;
+        _dead.OnValueChanged -= HandleDeadChanged;
+    }
+
+    /// <summary>客户端副本：禁掉一切"会自己动、自己打人"的组件，只留 Animator / 碰撞体 / 表现</summary>
+    private void DisableLocalSimulation()
+    {
+        if (_enemy != null) _enemy.enabled = false;
+        if (_perception != null) _perception.enabled = false;
+        // NavMeshAgent 关闭：位置完全由 NetworkTransform 驱动，本地再寻路会与同步打架
+        if (_agent != null)
+        {
+            _agent.isStopped = true;
+            _agent.enabled = false;
+        }
+    }
+
+    private void LateUpdate()
+    {
+        if (!IsSpawned) return;
+
+        if (IsServer)
+        {
+            if (_enemy != null)
+            {
+                _state.Value = (byte)_enemy.State;
+                _dead.Value = _enemy.IsDead;
+            }
+            if (_agent != null)
+                _speed.Value = _agent.enabled ? _agent.velocity.magnitude : 0f;
+        }
+        else if (_animator != null)
+        {
+            // 远程副本：用复制速度驱动 Blend Tree（EnemyBase.LateUpdate 在客户端被禁用）
+            _animator.SetFloat("Speed", _speed.Value);
+            _animator.SetBool("Grounded", true);
+        }
+    }
+
+    // ============================================================
+    //  服务器 → 客户端 推送入口（EnemyBase 在关键节点调用）
+    // ============================================================
+
+    /// <summary>服务器：把当前血量比例推给客户端（血条用）</summary>
+    public void PushHealth()
+    {
+        if (!IsServer || _enemy == null) return;
+        _healthRatio.Value = _enemy.HealthRatio;
+    }
+
+    public void BroadcastFire()
+    {
+        if (!IsServer) return;
+        FireRpc();
+    }
+
+    public void BroadcastHit()
+    {
+        if (!IsServer) return;
+        HitRpc();
+    }
+
+    public void BroadcastDeath()
+    {
+        if (!IsServer) return;
+        DeathRpc();
+    }
+
+    /// <summary>服务器：尸体保留结束后 Despawn（客户端副本一并销毁）</summary>
+    public void ScheduleDespawn(float delay)
+    {
+        if (!IsServer) return;
+        StartCoroutine(DespawnAfter(delay));
+    }
+
+    private IEnumerator DespawnAfter(float delay)
+    {
+        yield return new WaitForSeconds(delay);
+        if (IsSpawned)
+            NetworkObject.Despawn(true);
+    }
+
+    // ============================================================
+    //  Rpc（只发给客户端：主机自身在服务器侧已经本地播过）
+    // ============================================================
+
+    [Rpc(SendTo.NotServer)]
+    private void FireRpc()
+    {
+        TriggerCount++;
+        if (_animator != null) _animator.SetTrigger("Fire");
+    }
+
+    [Rpc(SendTo.NotServer)]
+    private void HitRpc()
+    {
+        TriggerCount++;
+        if (_animator != null) _animator.SetTrigger("Hit");
+    }
+
+    [Rpc(SendTo.NotServer)]
+    private void DeathRpc()
+    {
+        TriggerCount++;
+        if (_animator != null)
+        {
+            _animator.SetFloat("Speed", 0f);
+            _animator.SetTrigger("Died");
+        }
+        if (_healthBar != null) _healthBar.HidePermanent();
+    }
+
+    // ============================================================
+    //  NetworkVariable 变化（客户端表现）
+    // ============================================================
+
+    private void HandleStateChanged(byte previous, byte current) { /* 状态目前只用于观测；表现由速度/触发器驱动 */ }
+
+    private void HandleHealthChanged(float previous, float current)
+    {
+        if (IsServer) return;
+        if (_healthBar != null) _healthBar.ShowDamage(current);
+    }
+
+    private void HandleDeadChanged(bool previous, bool current)
+    {
+        if (!current) return;
+        if (_healthBar != null) _healthBar.HidePermanent();
+        // 尸体不参与碰撞：客户端副本同步禁用碰撞体（服务器侧 EnemyBase.Die 已做同样处理）
+        foreach (var col in GetComponentsInChildren<Collider>())
+            col.enabled = false;
+    }
+}

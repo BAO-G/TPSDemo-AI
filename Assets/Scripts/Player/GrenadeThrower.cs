@@ -73,16 +73,13 @@ public class GrenadeThrower : MonoBehaviour
             TryThrow();
     }
 
-    /// <summary>投掷：扣数量 → 播动画 → 延迟出手；投掷中不可连投（联机时扣数由服务器记账，M2 投掷物仍为本地物理）</summary>
+    /// <summary>投掷：扣数量 → 播动画 → 延迟出手；投掷中不可连投（联机 M3：生成与物理由服务器负责）</summary>
     public void TryThrow()
     {
         if (GrenadeCount <= 0 || _throwRoutine != null) return;
 
-        if (IsNetworked)
-        {
-            _combat.RequestThrowGrenade();
-        }
-        else
+        // 联机：数量由服务器在真正出手时扣减（服务器生成投掷物），这里只播动画与排队
+        if (!IsNetworked)
         {
             _localGrenades--;
             GameEvents.RaiseGrenadeCountChanged(_localGrenades);
@@ -94,13 +91,13 @@ public class GrenadeThrower : MonoBehaviour
         _throwRoutine = StartCoroutine(ThrowRoutine());
     }
 
-    /// <summary>增加手雷（拾取物/阶段5 用），广播数量变化（联机时数量由服务器固定发放）</summary>
+    /// <summary>增加手雷（拾取物/阶段5 用），广播数量变化（联机时只允许服务器发放：波次补给 D7）</summary>
     public void AddGrenades(int count)
     {
         if (IsNetworked)
         {
-            _combat.RequestAddGrenades();
-            return;
+            if (_combat.IsServer) _combat.ServerRestockGrenades(count);
+            return;   // 客户端拾取走 PlayerCombatNetwork 的拾取仲裁
         }
         _localGrenades = Mathf.Min(_localGrenades + count, maxGrenades);
         GameEvents.RaiseGrenadeCountChanged(_localGrenades);
@@ -134,6 +131,13 @@ public class GrenadeThrower : MonoBehaviour
                 target = hit.point;
         }
         Vector3 dir = (target - origin).normalized;
+
+        // 联机 M3：投掷物由服务器生成并模拟物理（客户端只上报方向），否则两端各飞一枚
+        if (IsNetworked)
+        {
+            _combat.RequestThrowGrenade(dir);
+            return;
+        }
 
         // 出手点沿投掷方向前移 0.5m，避免与自身胶囊碰撞
         origin += dir * 0.5f;

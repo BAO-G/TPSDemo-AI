@@ -63,13 +63,12 @@ public class PlayerNoiseEmitter : MonoBehaviour
     {
         // M2：枪声用带身份的玩法总线（远程玩家开枪不膨胀本地玩家噪音半径）
         GameplayEvents.OnPlayerShot += HandleNetworkShot;
-        GameEvents.OnExplosion += HandleExplosion;
+        // M3：爆炸不再用"膨胀本玩家噪音半径"近似——改由 EnemyPerception 按爆炸点位置判定（位置化噪音）
     }
 
     private void OnDisable()
     {
         GameplayEvents.OnPlayerShot -= HandleNetworkShot;
-        GameEvents.OnExplosion -= HandleExplosion;
     }
 
     /// <summary>只认自己 PlayerId 的枪声：服务器侧每个玩家副本各有自己的发射器</summary>
@@ -77,12 +76,6 @@ public class PlayerNoiseEmitter : MonoBehaviour
     {
         if (_identity == null || _identity.PlayerId != playerId) return;
         _transientRadius = gunshotNoise;
-        _transientTimer = transientDecayTime;
-    }
-
-    private void HandleExplosion(Vector3 pos)
-    {
-        _transientRadius = explosionNoise;
         _transientTimer = transientDecayTime;
     }
 

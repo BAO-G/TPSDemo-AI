@@ -47,6 +47,15 @@ public class EnemyWaveGenerator : MonoBehaviour
 
     private void Start()
     {
+        // 联机 M3：波次是服务器独占模拟——纯客户端不刷怪、不推进波次
+        var nm = Unity.Netcode.NetworkManager.Singleton;
+        if (nm != null && !nm.IsServer)
+        {
+            Debug.Log("[EnemyWaveGenerator] 非服务器端：波次模拟已关闭（客户端只接收敌人副本）");
+            enabled = false;
+            return;
+        }
+
         _phaseTimer = firstWaveDelay;
         if (GameManager.Instance != null)
             GameManager.Instance.SetMaxWave(TotalWaves);
@@ -122,7 +131,7 @@ public class EnemyWaveGenerator : MonoBehaviour
         _phase = WavePhase.Spawning;
     }
 
-    /// <summary>从队列刷一个敌人：选出生点 → NavMesh 微调 → 直出并注入初始追击目标（阶段6 D8）</summary>
+    /// <summary>从队列刷一个敌人：选出生点 → NavMesh 微调 → 直出并注入初始追击目标（阶段6 D8）→ NetworkObject.Spawn</summary>
     private void SpawnNext()
     {
         var prefab = _spawnQueue[0];
@@ -137,30 +146,51 @@ public class EnemyWaveGenerator : MonoBehaviour
         if (enemy != null)
         {
             // 坑 67：初始目标是无 Start 重置的运行时字段，Instantiate 后直赋安全
-            // D8：注入玩家出生时刻位置为 Hunt 目标（S1 过渡语义下行为等价旧 huntPlayer）
-            // M1：玩家来源改注册表解析（运行时网络生成，序列化引用失效）
-            var thrower = ResolvePlayerThrower();
-            enemy.SetInitialHuntTarget(thrower != null
-                ? thrower.transform.position
-                : transform.position);
+            // M3：Hunt 锚点按存活玩家随机分派（多目标：不同敌人冲不同玩家，不挤同一人）
+            enemy.SetInitialHuntTarget(PickHuntAnchor());
             _aliveEnemies.Add(enemy);
         }
         else
         {
             // P2①（explore 审查）：预制体缺 EnemyBase 时明确报错并跳过，不再静默吞掉
             Debug.LogError($"[EnemyWaveGenerator] 预制体 {prefab.name} 缺少 EnemyBase 组件，该条目已跳过", prefab);
+            Destroy(go);
+            return;
         }
+
+        // 联机 M3：服务器 Spawn 后客户端才会收到副本（敌人无 NetworkObject 时明确报错，避免"只有主机看得到敌人"）
+        var netObj = go.GetComponent<Unity.Netcode.NetworkObject>();
+        if (netObj != null)
+            netObj.Spawn();
+        else
+            Debug.LogError($"[EnemyWaveGenerator] 预制体 {prefab.name} 缺少 NetworkObject，客户端将看不到该敌人", prefab);
     }
 
-    /// <summary>选出生点：距玩家 > minSpawnDistance 的点随机；无满足则取最远；SamplePosition 贴合 NavMesh</summary>
+    /// <summary>随机取一名存活玩家的位置作为 Hunt 锚点（多目标分派）</summary>
+    private Vector3 PickHuntAnchor()
+    {
+        var registry = PlayerRegistry.Instance;
+        if (registry != null)
+        {
+            PlayerIdentity pick = null;
+            int seen = 0;
+            foreach (var p in registry.Players)
+            {
+                if (p == null || !p.IsAlive) continue;
+                seen++;
+                if (Random.Range(0, seen) == 0) pick = p;   // 蓄水池抽样：一次遍历等概率取一个
+            }
+            if (pick != null) return pick.transform.position;
+        }
+        return transform.position;
+    }
+
+    /// <summary>
+    /// 选出生点：到**所有存活玩家**的最小距离 &gt; minSpawnDistance 的点随机；无满足则取最远；SamplePosition 贴合 NavMesh。
+    /// M3：多玩家时按"离最近玩家的距离"筛选，避免在某个玩家背后刷怪。
+    /// </summary>
     private Vector3 PickSpawnPosition()
     {
-        // M1：玩家来源改注册表解析（运行时网络生成，序列化引用失效）
-        var thrower = ResolvePlayerThrower();
-        if (thrower == null)
-            return transform.position;
-
-        Vector3 playerPos = thrower.transform.position;
         Transform farthest = null;
         float farthestDist = -1f;
         List<Transform> candidates = new List<Transform>();
@@ -169,7 +199,7 @@ public class EnemyWaveGenerator : MonoBehaviour
             foreach (var p in spawnPoints)
             {
                 if (p == null) continue;
-                float d = Vector3.Distance(p.position, playerPos);
+                float d = MinDistanceToAlivePlayers(p.position);
                 if (d > farthestDist) { farthestDist = d; farthest = p; }
                 if (d > minSpawnDistance) candidates.Add(p);
             }
@@ -185,6 +215,21 @@ public class EnemyWaveGenerator : MonoBehaviour
         if (NavMesh.SamplePosition(pos, out NavMeshHit hit, spawnSampleRadius, NavMesh.AllAreas))
             pos = hit.position;
         return pos;
+    }
+
+    /// <summary>到所有存活玩家的最小距离（无玩家时返回极大值）</summary>
+    private float MinDistanceToAlivePlayers(Vector3 pos)
+    {
+        var registry = PlayerRegistry.Instance;
+        float min = float.MaxValue;
+        if (registry == null) return min;
+        foreach (var p in registry.Players)
+        {
+            if (p == null || !p.IsAlive) continue;
+            float d = Vector3.Distance(pos, p.transform.position);
+            if (d < min) min = d;
+        }
+        return min;
     }
 
     /// <summary>

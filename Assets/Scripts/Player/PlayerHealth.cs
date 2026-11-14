@@ -176,14 +176,10 @@ public class PlayerHealth : MonoBehaviour
         OnHealthChanged?.Invoke(_currentHealth, maxHealth);
     }
 
-    /// <summary>增加医疗包（拾取物调用；联机时数量由服务器固定发放）</summary>
+    /// <summary>增加医疗包（单机拾取用；联机拾取走 PlayerCombatNetwork 的服务器仲裁）</summary>
     public void AddMedkit(int count)
     {
-        if (IsNetworked)
-        {
-            _combat.RequestAddMedkit();
-            return;
-        }
+        if (IsNetworked) return;   // 联机：医疗包只能由服务器发放（拾取仲裁 → ApplyMedkitPickup）
         _medkitCount = Mathf.Min(_medkitCount + count, maxMedkits);
         OnMedkitChanged?.Invoke(_medkitCount);
     }
