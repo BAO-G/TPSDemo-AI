@@ -25,12 +25,23 @@ public class NetworkSessionManager : MonoBehaviour
     [Tooltip("关闭（默认）：只监听 127.0.0.1，仅本机可连；开启：监听 0.0.0.0，局域网可连（会触发防火墙弹窗，仅勾选专用网络）")]
     [SerializeField] private bool lanMode = false;
 
+    [Header("启动行为")]
+    [Tooltip("无命令行参数时自动开 Host（D16：单机=1 人房间），保证正常点开始游戏即可游玩")]
+    [SerializeField] private bool autoHostWhenNoArgs = true;
+
     private NetworkManager _networkManager;
     private UnityTransport _transport;
     private string _ipInput;
     private string _status = "Idle";
     private bool _showPanel = true;
     private bool _probe;   // -probe：每 2 秒输出玩家位置探针日志（自动化测试用）
+    private bool _probeStarted;
+
+    // 客户端 AI 门控缓存（不能用 GameObject.Find：Enemies 根默认未激活，Find 找不到）
+    private GameObject _waveSystem;
+    private GameObject _enemiesRoot;
+    private bool _waveWasActive;
+    private bool _enemiesWasActive;
 
     public bool IsRunning => _networkManager != null && (_networkManager.IsClient || _networkManager.IsServer);
     public bool LanMode => lanMode;
@@ -69,10 +80,29 @@ public class NetworkSessionManager : MonoBehaviour
         _networkManager.OnServerStarted += HandleServerStarted;
         _networkManager.OnClientConnectedCallback += HandleClientConnected;
         _networkManager.OnClientDisconnectCallback += HandleClientDisconnected;
+
+        // 缓存门控对象（含未激活的根物体——Enemies 根默认是未激活状态）
+        _waveSystem = FindRoot("WaveSystem");
+        _enemiesRoot = FindRoot("Enemies");
+        _waveWasActive = _waveSystem != null && _waveSystem.activeSelf;
+        _enemiesWasActive = _enemiesRoot != null && _enemiesRoot.activeSelf;
+    }
+
+    /// <summary>按名字在场景根物体里查找（包含未激活对象；GameObject.Find 只找激活对象）</summary>
+    private static GameObject FindRoot(string name)
+    {
+        var scene = UnityEngine.SceneManagement.SceneManager.GetActiveScene();
+        foreach (var root in scene.GetRootGameObjects())
+            if (root.name == name) return root;
+        return null;
     }
 
     private void OnDestroy()
     {
+        // 安全兜底：会话还在监听就关闭，避免端口监听残留
+        if (_networkManager != null && _networkManager.IsListening)
+            _networkManager.Shutdown();
+
         if (_networkManager == null) return;
         _networkManager.OnServerStarted -= HandleServerStarted;
         _networkManager.OnClientConnectedCallback -= HandleClientConnected;
@@ -95,6 +125,10 @@ public class NetworkSessionManager : MonoBehaviour
             if (args[i] == "-host" && !IsRunning) { Host(); return; }
             if (args[i] == "-join" && i + 1 < args.Length && !IsRunning) { Join(args[i + 1]); return; }
         }
+
+        // 无参数（正常从主菜单进入）：默认开 Host —— D16 单机=1 人房间，同一套代码路径
+        if (autoHostWhenNoArgs && !IsRunning)
+            Host();
     }
 
     /// <summary>作为主机（同时是服务器与本机的客户端）；单人游戏也走这条路径（D16）</summary>
@@ -117,24 +151,33 @@ public class NetworkSessionManager : MonoBehaviour
     {
         if (IsRunning) return;
         string ip = string.IsNullOrWhiteSpace(address) ? defaultJoinAddress : address.Trim();
-        // 安全：连本机时本地 socket 只绑回环；连局域网主机时才绑全地址（客户端不做服务监听）
-        bool loopback = ip == "127.0.0.1" || ip.Equals("localhost", StringComparison.OrdinalIgnoreCase);
-        ApplyConnectionData(ip, loopback ? "127.0.0.1" : "0.0.0.0");
+        // UTP 不做 DNS 解析，localhost 必须先归一化，否则报 Invalid network endpoint
+        if (ip.Equals("localhost", StringComparison.OrdinalIgnoreCase)) ip = "127.0.0.1";
+
+        // 连接前先关掉本地 AI/波次，避免"连接中"最长 60 秒里客户端还在自己刷怪
+        ApplyServerClientGating(true);
+
+        // 客户端只 Bind+Connect、不做 Listen，UDP 源端口由系统分配临时端口；
+        // listenAddress 对客户端不起作用（UTP 内部固定 AnyIpv4），这里传回环仅为语义清晰
+        ApplyConnectionData(ip, "127.0.0.1");
         if (!_networkManager.StartClient())
         {
             _status = "StartClient failed";
             Debug.LogError("[NetworkSessionManager] StartClient 失败");
+            ApplyServerClientGating(false);
             return;
         }
         _status = "Connecting to " + ip + ":" + port;
     }
 
-    /// <summary>断开/关闭当前会话</summary>
+    /// <summary>断开/关闭当前会话（并复位安全性开关与 AI 门控）</summary>
     public void Leave()
     {
         if (_networkManager == null) return;
         _networkManager.Shutdown();
         _status = "Disconnected";
+        lanMode = false;                 // 安全：下一次 Host 默认回到只监听回环
+        ApplyServerClientGating(false);
     }
 
     private void ApplyConnectionData(string joinAddress, string listenAddress)
@@ -153,8 +196,11 @@ public class NetworkSessionManager : MonoBehaviour
         _status = "Connected (clientId=" + clientId + ")";
         Debug.Log("[NetworkSessionManager] Connected clientId=" + clientId + " | server=" + _networkManager.IsServer + " | host=" + _networkManager.IsHost);
         ApplyServerClientGating();
-        if (_probe)
+        if (_probe && !_probeStarted)
+        {
+            _probeStarted = true;   // 每个实例只起一条探针，避免主机侧日志叠加
             StartCoroutine(ProbeLoop());
+        }
     }
 
     /// <summary>测试探针：每 2 秒输出两端玩家位置/动画参数与 AI 门控状态，用于自动化核对同步</summary>
@@ -187,15 +233,19 @@ public class NetworkSessionManager : MonoBehaviour
 
     /// <summary>
     /// 最小化角色门控（M3 服务器化的过渡）：纯客户端不跑波次与敌人 AI，避免双端各刷一套敌人。
-    /// 敌人与波次的"服务器独占模拟"在 M3 完整实现。
+    /// 记录进入会话前的原始激活状态，Leave/回到主机态时恢复（Enemies 根在场景里默认未激活）。
     /// </summary>
     private void ApplyServerClientGating()
     {
-        bool clientOnly = _networkManager.IsClient && !_networkManager.IsServer;
-        var waveSystem = GameObject.Find("WaveSystem");
-        var enemies = GameObject.Find("Enemies");
-        if (waveSystem != null) waveSystem.SetActive(!clientOnly);
-        if (enemies != null) enemies.SetActive(!clientOnly);
+        ApplyServerClientGating(_networkManager.IsClient && !_networkManager.IsServer);
+    }
+
+    private void ApplyServerClientGating(bool clientOnly)
+    {
+        if (_waveSystem != null)
+            _waveSystem.SetActive(clientOnly ? false : _waveWasActive);
+        if (_enemiesRoot != null)
+            _enemiesRoot.SetActive(clientOnly ? false : _enemiesWasActive);
     }
 
     private void Update()

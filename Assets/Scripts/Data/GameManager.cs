@@ -44,14 +44,24 @@ public class GameManager : MonoBehaviour
 
     private void OnEnable()
     {
-        GameEvents.OnPlayerDeath += TriggerGameOver;
+        // M1：改用带 PlayerId 的玩法总线——远程玩家副本死亡不应结束本端对局
+        GameplayEvents.OnPlayerDeath += HandlePlayerDeath;
         GameEvents.OnEnemyKilled += HandleEnemyKilled;
     }
 
     private void OnDisable()
     {
-        GameEvents.OnPlayerDeath -= TriggerGameOver;
+        GameplayEvents.OnPlayerDeath -= HandlePlayerDeath;
         GameEvents.OnEnemyKilled -= HandleEnemyKilled;
+    }
+
+    /// <summary>玩家死亡（带 PlayerId）：只响应本地玩家，远程副本死亡忽略（per-player 规则 M4 细化）</summary>
+    private void HandlePlayerDeath(int playerId)
+    {
+        var registry = PlayerRegistry.Instance;
+        var local = registry != null ? registry.LocalPlayer : null;
+        if (local != null && local.PlayerId != playerId) return;
+        TriggerGameOver();
     }
 
     /// <summary>击杀计数（§4.1）：累加后广播 KillCountChanged（HUD 订阅）</summary>
@@ -164,22 +174,44 @@ public class GameManager : MonoBehaviour
         }
     }
 
-    /// <summary>重玩：重载游戏场景，状态随场景重载全清（订阅者随对象销毁退订）</summary>
+    /// <summary>重玩：先关闭联机会话再重载游戏场景，状态随场景重载全清（订阅者随对象销毁退订）</summary>
     public void Restart()
     {
         Time.timeScale = 1f;
         GameSettings.ReloadForNextSession();   // 会话边界：丢弃静态缓存，新一局重读 PlayerPrefs（坑 85）
-        SceneManager.LoadScene(gameplaySceneName);
+        ResetNetworkThenLoad(gameplaySceneName);
     }
 
-    /// <summary>回主菜单</summary>
+    /// <summary>回主菜单（同样先关闭会话，避免回菜单后端口监听残留）</summary>
     public void ReturnToMenu()
     {
         Time.timeScale = 1f;
         Cursor.lockState = CursorLockMode.None;
         Cursor.visible = true;
         GameSettings.ReloadForNextSession();   // 会话边界：主菜单改完设置后再进游戏能读到新值（坑 85）
-        SceneManager.LoadScene(menuSceneName);
+        ResetNetworkThenLoad(menuSceneName);
+    }
+
+    /// <summary>
+    /// M1 修复（审查 B1）：NGO 会把根物体上的 NetworkManager 设为 DontDestroyOnLoad，
+    /// 切场景不会自动关闭会话——旧实例会继续占用端口（LAN 模式下等于持续对外开放监听），
+    /// 且新场景会重复创建 NetworkManager。故切场景前显式 Shutdown + 销毁常驻实例，等一帧后加载。
+    /// </summary>
+    private void ResetNetworkThenLoad(string sceneName)
+    {
+        StartCoroutine(ResetNetworkRoutine(sceneName));
+    }
+
+    private System.Collections.IEnumerator ResetNetworkRoutine(string sceneName)
+    {
+        var manager = Unity.Netcode.NetworkManager.Singleton;
+        if (manager != null)
+        {
+            manager.Shutdown();
+            UnityEngine.Object.Destroy(manager.gameObject);
+            yield return null;   // 等销毁生效，避免新场景出现第二个 NetworkManager
+        }
+        SceneManager.LoadScene(sceneName);
     }
 
     // S3/S5 接入：TriggerGameOver / TriggerVictory / KillCount 计数 / SetCurrentWave

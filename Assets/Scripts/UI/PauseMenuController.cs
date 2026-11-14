@@ -45,16 +45,17 @@ public class PauseMenuController : MonoBehaviour
             return;
 
         // Tab 键切换（设置面板内按 Tab 返回暂停菜单）
-        // M1：优先取本地玩家（注册表里还有远程玩家副本；取错会导致暂停键失效），
-        // 找不到输入器时回退键盘直读，暂停功能不断档
-        if (_input == null)
+        // M1：只认本地玩家（注册表里还有远程副本，其 PlayerInput 被禁用 → 取错会让暂停键失效）；
+        // 本地玩家丢失（断线/重生）时清缓存重新解析；找不到输入器回退键盘直读
+        var registry = PlayerRegistry.Instance;
+        var local = registry != null ? registry.LocalPlayer : null;
+        if (local == null)
         {
-            var registry = PlayerRegistry.Instance;
-            var local = registry != null ? registry.LocalPlayer : null;
-            if (local == null && registry != null && registry.Players.Count > 0)
-                local = registry.Players[0];
-            if (local != null)
-                _input = local.GetComponent<PlayerInputHandler>();
+            _input = null;
+        }
+        else if (_input == null)
+        {
+            _input = local.GetComponent<PlayerInputHandler>();
         }
         bool pausePressed = _input != null ? _input.IsPausePressed()
             : (Keyboard.current != null && Keyboard.current.tabKey.wasPressedThisFrame);

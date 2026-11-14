@@ -23,9 +23,14 @@ public class PlayerNetworkSetup : NetworkBehaviour
         }
 
         if (IsOwner)
+        {
+            EnableLocalControl();
             BindLocalCamera();
+        }
         else
+        {
             DisableRemoteControl();
+        }
     }
 
     public override void OnNetworkDespawn()
@@ -33,6 +38,30 @@ public class PlayerNetworkSetup : NetworkBehaviour
         var identity = GetComponent<PlayerIdentity>();
         if (identity != null)
             identity.SetLocalPlayer(false);
+
+        // 本地玩家离开后清空相机目标，避免 Cinemachine 追踪已销毁对象刷警告
+        if (IsOwner)
+        {
+            var camGo = GameObject.Find("TPSCamera");
+            if (camGo != null)
+            {
+                var cam = camGo.GetComponent<CinemachineCamera>();
+                if (cam != null)
+                {
+                    cam.Target.TrackingTarget = null;
+                    cam.Target.LookAtTarget = null;
+                }
+            }
+        }
+    }
+
+    /// <summary>本地玩家：启用输入组件（预制体默认关闭输入，避免远程副本短暂启用造成的设备抖动）</summary>
+    private void EnableLocalControl()
+    {
+        var playerInput = GetComponent<PlayerInput>();
+        if (playerInput != null) playerInput.enabled = true;
+        var handler = GetComponent<PlayerInputHandler>();
+        if (handler != null) handler.enabled = true;
     }
 
     /// <summary>
@@ -48,8 +77,10 @@ public class PlayerNetworkSetup : NetworkBehaviour
         if (cam == null) return;
 
         var cameraTarget = transform.Find("CameraTarget");
-        cam.Target.TrackingTarget = cameraTarget != null ? cameraTarget : transform;
-        cam.Target.LookAtTarget = transform;
+        var followTarget = cameraTarget != null ? cameraTarget : transform;
+        cam.Target.TrackingTarget = followTarget;
+        // 与改动前保持一致：注视点同样是 CameraTarget 子物体（不是脚底根节点）
+        cam.Target.LookAtTarget = followTarget;
     }
 
     /// <summary>远程玩家：关闭输入与操控（保留 Animator/血量/表现组件）</summary>

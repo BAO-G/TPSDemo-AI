@@ -75,6 +75,42 @@ public class UIManager : MonoBehaviour
             _weaponManager.OnAmmoChanged += UpdateAmmoDisplay;
             _weaponManager.OnReserveAmmoChanged += UpdateReserveDisplay;
         }
+
+        // M1：绑定可能晚于 Start（玩家运行时生成），这里补一次初值，避免 HUD 停在默认值
+        if (_playerHealth != null)
+        {
+            UpdateHealthBar(_playerHealth.CurrentHealth, _playerHealth.maxHealth);
+            UpdateMedkitDisplay(_playerHealth.MedkitCount);
+        }
+        if (_weaponManager != null)
+        {
+            UpdateAmmoDisplay(_weaponManager.GetCurrentAmmo(), _weaponManager.GetMaxAmmo());
+            UpdateReserveDisplay(_weaponManager.GetReserveAmmo());
+        }
+        var thrower = _localPlayer.GetComponent<GrenadeThrower>();
+        if (thrower != null)
+            UpdateGrenadeDisplay(thrower.GrenadeCount);
+    }
+
+    /// <summary>M1：本地玩家丢失（断线/重开）时解绑，允许重新绑定新实例</summary>
+    private void ResetBinding()
+    {
+        if (_playerHealth != null)
+        {
+            _playerHealth.OnHealthChanged -= UpdateHealthBar;
+            _playerHealth.OnDamaged -= OnPlayerDamaged;
+            _playerHealth.OnMedkitChanged -= UpdateMedkitDisplay;
+        }
+        if (_weaponManager != null)
+        {
+            _weaponManager.OnAmmoChanged -= UpdateAmmoDisplay;
+            _weaponManager.OnReserveAmmoChanged -= UpdateReserveDisplay;
+        }
+        _localPlayer = null;
+        _playerHealth = null;
+        _weaponManager = null;
+        _inputHandler = null;
+        _bound = false;
     }
 
     private void Start()
@@ -108,7 +144,10 @@ public class UIManager : MonoBehaviour
 
     private void Update()
     {
-        // M1：玩家改为运行时网络生成，Awake/Start 时可能还不存在——未绑定时每帧重试（绑定后只看布尔值，开销可忽略）
+        // M1：玩家改为运行时网络生成，Awake/Start 时可能还不存在——未绑定时每帧重试（绑定后只看布尔值，开销可忽略）；
+        // 已绑定的玩家被销毁（断线/重生）时解绑重绑
+        if (_bound && _localPlayer == null)
+            ResetBinding();
         if (!_bound)
             TryBindLocalPlayer();
 

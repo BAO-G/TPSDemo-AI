@@ -1720,8 +1720,35 @@ Play 验证时发现进入 Play 约 1 分钟后 `GameManager.State` 已是 `Game
 
 - 远程玩家的射击/换弹/受击/死亡**触发型动画**未同步（M2 与武器同步一起做）；当前只同步移动类参数
 - 敌人没有 NetworkObject，客户端看不到敌人（客户端已门控关闭 AI）；敌人服务器独占 + 多目标感知属 M3
-- 重开/返回主菜单在联机会话下未处理；主机掉线即会话结束（M4 流程与 UX）
-- 主机与客户端均在本地判定自身 GameOver（per-player death 属 M4 D15 范围）
+- 主菜单的正式 Host/Join 大厅 UI 未做（M1 用游戏内 F8 调试面板 + 命令行；无参数时自动 Host 保证单人可玩，M4 换大厅）
+- 视角只同步根朝向（身体 yaw），俯仰角随移动参数一起留 M2
+- 重开/返回主菜单已能在切场景前关闭会话；但"主机掉线 = 会话结束"的产品化提示仍属 M4
+
+### M1 审查修复（explore 子代理，2026-11-14 深夜）
+
+初版提交后审查发现 2 个阻塞项，已修复并复验：
+
+| 编号 | 问题 | 修法 |
+|------|------|------|
+| **B1（安全+功能）** | NGO 会把根物体 NetworkManager 设为 DontDestroyOnLoad，**切场景不自动关会话**：LAN 模式下回主菜单后 `0.0.0.0:7777` 持续对外开放；重开场景还会出现第二个 NetworkManager（端口占用导致 StartHost 失败） | `GameManager.Restart/ReturnToMenu` 改走 `ResetNetworkRoutine`：先 `NetworkManager.Shutdown()` + 销毁常驻实例，等一帧后再 LoadScene；`NetworkSessionManager.OnDestroy` 兜底 Shutdown。复验：重开后 NetworkManager 实例数=1、会话自动重建、玩家重生、波次正常 |
+| **B2（Owner 门控）** | PauseMenuController 在 LocalPlayer 为空时回退 `Players[0]`，可能缓存远程副本的已禁用输入器并永久锁死 Tab | 删除回退；仅 LocalPlayer 非空时缓存，LocalPlayer 丢失时清缓存重取 |
+
+同批采纳的改进：① `Join()` 一开始就关本地 AI/波次（连接中不再刷怪），门控对象改缓存引用（`GameObject.Find` 找不到未激活的 Enemies 根），`Leave()` 恢复原状并复位 LAN 开关；② UIManager 绑定成功补拉初值、本地玩家销毁时解绑重绑（断线/重开 HUD 不再永久失效）；③ 预制体默认关闭 `PlayerInput`/`PlayerInputHandler`，Owner 出生时启用（远程副本不再短暂初始化输入）；④ 相机 LookAtTarget 恢复为 CameraTarget 子物体（此前误设为脚底根节点），Despawn 时清空目标；⑤ `GameManager` 改订阅 `GameplayEvents.OnPlayerDeath(PlayerId)`，**远程玩家副本死亡不再触发本端 GameOver**（原 DEVLOG 表述有误，已订正）；⑥ 关闭 NetworkTransform 的 Scale 同步（角色不缩放，纯浪费带宽）；⑦ `localhost` 归一化为 `127.0.0.1`（UTP 不做 DNS 解析）。
+
+**坑 90：NetworkManager 常驻导致"切场景后端口残留 + 双实例冲突"。** NGO 对根物体上的 NetworkManager 无条件 `DontDestroyOnLoad`，切场景既不关闭会话也不销毁实例；重载游戏场景会生成第二个 NetworkManager，旧实例还占着 7777 端口。**任何"重开/回主菜单"流程都必须先 Shutdown + 销毁常驻实例，等一帧再 LoadScene。** M4 做正式流程时应改为"Bootstrap 场景常驻唯一 NetworkManager"。
+
+**安全实证（本轮）**：双实例运行期间 `netstat` 实测 `UDP 127.0.0.1:7777`——只监听回环，任何外部地址不可达；无 UPnP/端口映射/内网穿透/外部请求；`Leave()` 与退出应用均关闭套接字。
+
+### 复验记录（修复后）
+
+| 检查点 | 结果 |
+|--------|------|
+| 编译 | 0 错 0 警 ✅ |
+| 无参数启动自动 Host（单人可玩） | IsHost=true，玩家生成，PlayerInput/Handler/动作表启用，HUD `_bound=true`，相机双目标=CameraTarget ✅ |
+| 重开流程 | NetworkManager 实例数=1、会话重建、玩家重生、GameManager Playing、波次 1 ✅ |
+| 双实例实时同步 | 客户端探针精确跟随 Host 位置（1.15,0.08,-12.35）✅ |
+| 端口安全 | `netstat` 仅 `UDP 127.0.0.1:7777` ✅ |
+| 客户端 AI 门控 | `waveActive=False`（连接前即生效）✅ |
 
 ---
 
