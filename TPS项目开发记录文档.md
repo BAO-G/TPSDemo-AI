@@ -181,7 +181,7 @@ Assets/
 | 脚本 | 职责（源自类注释） |
 |------|--------------------|
 | [GameEvents.cs](Assets/Scripts/Data/GameEvents.cs) | 全局静态事件总线（决策 D2）：全游戏唯一跨系统消息通道；事件只增不改签名 |
-| [GameSettings.cs](Assets/Scripts/Data/GameSettings.cs) | 统一读取主菜单保存的设置（PlayerPrefs），游戏场景 Awake 时 `ApplyAll()` 应用 |
+| [GameSettings.cs](Assets/Scripts/Data/GameSettings.cs) | 设置读写统一入口：`Load/ApplyAll` 读取应用，`SetXxx` 双写（缓存+PlayerPrefs+广播），`ReloadForNextSession` 在场景边界重置缓存 |
 | [ObjectPool.cs](Assets/Scripts/Data/ObjectPool.cs) | 通用对象池（静态类）：键=预制体，栈式回收 + 可选预热，供特效/弹痕/曳光/手雷复用 |
 | [GameManager.cs](Assets/Scripts/Data/GameManager.cs) | 游戏流程状态机（阶段 5）：Playing/Paused/GameOver/Victory、击杀计数、存活时间、暂停（timeScale）与结算（不冻结） |
 | [WaveConfig.cs](Assets/Scripts/Data/WaveConfig.cs) | 波次配置 SO（阶段 5）：混兵种条目数组（D6：首波 4/2/2 三兵种混编） |
@@ -829,10 +829,14 @@ HUD 的受击红屏实际走的是 PlayerHealth 的实例事件 `OnDamaged`。�
 
 ### 2.2.1 实现
 
-完整实现只有 49 行（[GameSettings.cs](Assets/Scripts/Data/GameSettings.cs)），可以整读：
+> **阶段 6 后补（2026-11-14）已重写本类**：从 49 行扩到 107 行，新增四个双写方法、变更事件与会话边界重置。
+> 本节按**当前代码**讲述；重构前的形态完整保留在 2.2.4 作为对照——那次重构是本项目"静默失效"类缺陷的教科书案例（坑 85）。
+
+当前实现 107 行（[GameSettings.cs](Assets/Scripts/Data/GameSettings.cs)），结构分三段——**读、用、写**。
+节选（`Load` 的五行取值是机械重复，故省略中间三项）：
 
 ```csharp
-// 摘自 GameSettings.cs（Assets/Scripts/Data/GameSettings.cs，类 GameSettings，全文）
+// 摘自 GameSettings.cs（Assets/Scripts/Data/GameSettings.cs，类 GameSettings，节选）
 public static class GameSettings
 {
     // 与 MainMenuController 相同的键
@@ -850,44 +854,66 @@ public static class GameSettings
 
     private static bool _loaded;
 
-    /// <summary>读取全部设置（只读一次，之后缓存）</summary>
-    public static void Load()
+    /// <summary>任意设置写入后广播：消费者订阅它来重新应用运行时值</summary>
+    public static event Action OnChanged;
+
+    public static void Load()                          // 读：每个会话只读一次
     {
         if (_loaded) return;
         Sensitivity = PlayerPrefs.GetFloat(KeySensitivity, 2f);
-        MasterVolume = PlayerPrefs.GetFloat(KeyMasterVolume, 0.8f);
-        SFXVolume = PlayerPrefs.GetFloat(KeySFXVolume, 1f);
-        FOV = PlayerPrefs.GetFloat(KeyFOV, 75f);
-        AutoShoot = PlayerPrefs.GetInt(KeyAutoShoot, 0) == 1;
+        ...
         _loaded = true;
     }
 
-    /// <summary>应用全部设置到运行时</summary>
-    public static void ApplyAll()
+    public static void ApplyAll()                      // 用：全局挂载点（实际只应用音量）
     {
         Load();
         AudioListener.volume = MasterVolume;
     }
 
-    /// <summary>写入自动射击开关（暂停菜单/主菜单共用：同步 PlayerPrefs 与运行时缓存）</summary>
+    /// <summary>会话边界重置：丢弃缓存并立即重读 PlayerPrefs</summary>
+    public static void ReloadForNextSession()          // 用：场景切换处的唯一合法改写口
+    {
+        _loaded = false;
+        Load();
+    }
+
+    public static void SetFOV(float value)             // 写：缓存 + PlayerPrefs + 广播（四个 setter 同构）
+    {
+        FOV = value;
+        PlayerPrefs.SetFloat(KeyFOV, value);
+        NotifyChanged();
+    }
+    // SetSensitivity / SetSFXVolume 完全同构；SetMasterVolume 额外写 AudioListener.volume
+
     public static void SetAutoShoot(bool value)
     {
         AutoShoot = value;
         PlayerPrefs.SetInt(KeyAutoShoot, value ? 1 : 0);
+        NotifyChanged();
     }
+
+    private static void NotifyChanged() => OnChanged?.Invoke();
 }
 ```
 
-四个设计点：
+五个设计点：
 
 1. **属性带默认值 + `Load()` 只读一次**：`_loaded` 守卫防止每帧读 PlayerPrefs（ PlayerPrefs 是文件/注册表 IO，不便宜）；
-2. **`private set`**：外部只能读不能改，写入必须走 `SetAutoShoot` 这类"同步 PlayerPrefs + 运行时缓存"的专用方法，防止两处状态漂移；
-3. **`ApplyAll()` 的职责边界**：如你所见，它当前只应用音量（`AudioListener.volume`）。
-   灵敏度与 FOV 的"应用"发生在消费者处——PlayerController.Start 里 `mouseSensitivity = GameSettings.Sensitivity;`、
-   PlayerADSController 里 `defaultFOV = GameSettings.FOV;`。如实指出：**ApplyAll 名不副实是历史的产物**（音量是第一个需要全局挂载点的设置）；
-4. **谁在用它**（grep `GameSettings.` 全部 8 处实证）：PlayerController（灵敏度）、PlayerADSController（FOV）、
+2. **`private set`**：外部只能读不能改，写入必须走 `SetXxx` 这类"同步 PlayerPrefs + 运行时缓存 + 广播"的专用方法，防止两处状态漂移；
+3. **`ApplyAll()` 的职责边界**：如你所见，它当前仍只应用音量（`AudioListener.volume`）。
+   灵敏度与 FOV 的"应用"发生在消费者处（见第 5 点）。如实指出：**ApplyAll 名不副实是历史的产物**（音量是第一个需要全局挂载点的设置）；
+4. **"只读一次"必须配一个"合法失效口"**：`ReloadForNextSession()` 是**唯一**允许丢弃缓存的方法，
+   由场景切换处调用（`GameManager.Restart` / `GameManager.ReturnToMenu` / `MainMenuController.LoadGameSceneAsync`）。
+   没有这个口，静态缓存就会跨场景过期——那正是重构前的缺陷（2.2.4）；
+5. **变更通知链路**：`OnChanged` 静态事件让消费者在设置写入后**重新应用**，而不是只在 `Start` 拷一次：
+   PlayerController 重取 `mouseSensitivity`、PlayerADSController 重取 `defaultFOV`。
+   **订阅纪律：写在 `OnEnable`，退订在 `OnDisable`**——本项目暂停/结算会整批禁用玩家脚本（`GameManager.disableOnPause`），
+   若订阅只写在 `Start`（一辈子只跑一次），禁用后再恢复就永久失去跟随（详见 DEVLOG 坑 85）。
+
+   谁在用它（grep `GameSettings.` 实证）：PlayerController（灵敏度）、PlayerADSController（FOV）、
    WeaponManager（`GameSettings.AutoShoot` 自动射击开关）、AudioManager（ApplyAll + SFXVolume）、
-   PauseMenuController（SetAutoShoot）。
+   PauseMenuController 与 MainMenuController（五个滑块全部走 `SetXxx`）、GameManager（`ReloadForNextSession`）。
 
 ### 2.2.2 键名的"考古地层"——以及为什么要用 const
 
@@ -896,18 +922,84 @@ public static class GameSettings
 | 层 | 位置 | 写法 | 评述 |
 |----|------|------|------|
 | 最早 | [MainMenuController.cs](Assets/Scripts/UI/MainMenuController.cs) L41-45 | `public const string KeySensitivity = "Settings.Sensitivity";`（写入方自带键定义） | 键与写入方住一起 |
-| 更早习惯残留 | [PauseMenuController.cs](Assets/Scripts/UI/PauseMenuController.cs) L74-80 | `PlayerPrefs.SetFloat("Settings.Sensitivity", v);` 字符串字面量直写 | **手写键名 = 隐患**：拼错一个字母，设置就静默失效且不报错 |
+| 更早习惯残留 | [PauseMenuController.cs](Assets/Scripts/UI/PauseMenuController.cs) L74-80 | `PlayerPrefs.SetFloat("Settings.Sensitivity", v);` 字符串字面量直写 | **手写键名 = 隐患**：拼错一个字母，设置就静默失效且不报错。**阶段 6 后补已消除该层**（改为 `GameSettings.SetSensitivity` 等方法引用），此处保留为历史 |
 | 后来的统一层 | [GameSettings.cs](Assets/Scripts/Data/GameSettings.cs) L10-14 | 同样的 const 再声明一份 | GameSettings 注释自己都写着"与 MainMenuController 相同的键" |
 
 这个地层是绝佳反面教材：理想形态是**键定义只存在一处**（比如 GameSettings），MainMenu/PauseMenu 统一引用。
-本项目没做这次清理（两份 const 重复但至少字面量一致），复现时建议直接一步到位：键定义只放 GameSettings。
+**阶段 6 后补的现状**：两个菜单的**写入侧**已全部统一到 `GameSettings.SetXxx`（不再出现字面量键），
+但**读取侧**仍各留一份自己的 const（`MainMenuController.LoadSettings`、`PauseMenuController.LoadSettings` 读 PlayerPrefs 填控件）——
+"两份 const 重复但字面量一致"的技术债（第 8 章技术债 #2）只清了一半。复现时建议直接一步到位：键定义只放 GameSettings，读写都走它。
 
-### 2.2.3 自动射击开关为什么特殊
+### 2.2.3 为什么写入必须"双写"——从自动射击说起
 
-`SetAutoShoot` 是四件套里唯一的写方法。原因：主音量/灵敏度/FOV 是"读进缓存"型的单向设置，
+`SetAutoShoot` 曾经是四件套里**唯一的写方法**。原因：主音量/灵敏度/FOV 被当成"读进缓存"型的单向设置，
 而**自动射击**在暂停菜单里打开后要**立即生效到正在运行的战斗逻辑**（WeaponManager 每帧判断
 `if (GameSettings.AutoShoot && IsCrosshairOnEnemy())`），所以必须"运行时缓存 + 持久化"双写。
 （这个开关的读取端在第 4 章 WeaponManager 一节还会出现。）
+
+**阶段 6 后补的结论：这条"特殊性"其实暴露了设计漏洞，而不是自动射击天生特殊。**
+另外四项同样需要"立即生效"（拉灵敏度鼠标就该立刻变快），只是当初没人写它们的写方法、UI 只好自己直写 PlayerPrefs，
+于是缓存永远是旧的。修法就是把"双写 + 广播"变成**所有设置项的统一写入通道**——
+现在五个 setter 完全同构，`SetAutoShoot` 不再特殊。这类"只有一处实现正确、其余走捷径"的地方，
+通常是缺陷的温床：**正确做法应该被复用，而不是被当成特例**。
+
+### 2.2.4 重构前的形态：一次典型的"静默失效"（坑 85）
+
+下面是本类在阶段 6 后补之前的完整实现（49 行），保留它是因为它精确演示了**静态缓存的三种失效姿势**：
+
+```csharp
+// 重构前的 GameSettings.cs（49 行，全文）
+public static class GameSettings
+{
+    public const string KeySensitivity = "Settings.Sensitivity";
+    // ...（其余键同上）
+
+    public static float Sensitivity { get; private set; } = 2f;
+    // ...（其余属性同上，均 private set）
+
+    private static bool _loaded;
+
+    public static void Load()
+    {
+        if (_loaded) return;                    // ① 一次性守卫：整个应用域只读一次
+        Sensitivity = PlayerPrefs.GetFloat(KeySensitivity, 2f);
+        ...
+        _loaded = true;
+    }
+
+    public static void ApplyAll()
+    {
+        Load();
+        AudioListener.volume = MasterVolume;    // ② 只管音量
+    }
+
+    public static void SetAutoShoot(bool value)
+    {
+        AutoShoot = value;
+        PlayerPrefs.SetInt(KeyAutoShoot, value ? 1 : 0);   // ③ 唯一双写，其余四项没有写方法
+    }
+}
+```
+
+三个缺陷叠加，导致用户实测到的两个现象：
+
+| 现象 | 由哪条造成 |
+|------|-----------|
+| 暂停菜单拉灵敏度 / FOV / 音效音量 → **立即无效** | ③ 滑块只写 PlayerPrefs，缓存不动；消费者又只在 `Start` 拷过一次 |
+| 回主菜单改设置再开始 → **仍是上一次进游戏的旧值** | ① `static` 不随场景重置，`_loaded` 恒为 true，`Load()` 直接 return |
+
+而且**全程不报错、不崩溃**——这就是"静默失效"最难查的地方：功能"看起来只是没反应"，
+日志干净，很容易被误判成"UI 没接线"或"参数没保存"。
+
+修复四件事（详见 DEVLOG「阶段 6 后补」与坑 85）：
+
+1. 四个 setter 补齐双写 → 写入端状态不再漂移；
+2. 加 `OnChanged` 事件 → 消费者能重新应用（订阅写 `OnEnable`，因为暂停会禁用脚本）；
+3. 加 `ReloadForNextSession()` 并在三处场景边界调用 → 静态缓存获得合法失效点；
+4. 两个菜单的滑块统一改走 setter → 不给"下一个人再写一遍 PlayerPrefs"的机会。
+
+**方法论**：凡是"读一次缓存 + 跨场景存活"的静态数据，设计时必须同时回答三个问题——
+**什么时候读、什么时候失效、变了谁负责重新应用**。只回答第一个，就是本节的坑。
 
 ## 2.3 ObjectPool：键 = 预制体的通用池
 
@@ -961,7 +1053,7 @@ public static class ObjectPool
         do
         {
             inst = queue.Count > 0 ? queue.Dequeue() : CreateInstance(prefab);
-            // 队列中可能残留已销毁对象（场景切换边界），跳过
+            // 队列中可能残留已销毁对象（池根被销毁重建或实例被外部销毁），跳过
         } while (inst == null && queue.Count > 0);
         if (inst == null) inst = CreateInstance(prefab);
         ...
@@ -972,28 +1064,43 @@ public static class ObjectPool
 但队列里的实例可能已经随场景销毁——Unity 的"假 null"机制让 `inst == null` 判定生效，
 循环跳过这些尸体直到拿到活的或池空新建。这是池化代码最常被忽略的边界。
 
-**机关三：Root 属性里的自愈**：
+**机关三：池根的惰性创建 + 一个必须记住的调用顺序（坑 84）**：
 
 ```csharp
-    // 摘自 ObjectPool.cs 的 Root 属性（节选）
+    // 摘自 ObjectPool.cs 的 Root 属性与 EnsureRoot（节选，阶段 6 后补已拆分）
     private static Transform Root
     {
         get
         {
-            if (_root == null)
-            {
-                _pools.Clear();   // 池根节点被销毁 → 队列里的引用全部失效，字典必须清空
-                var go = new GameObject("[ObjectPool]");
-                _root = go.transform;
-                Object.DontDestroyOnLoad(go);
-            }
+            EnsureRoot();
             return _root;
         }
+    }
+
+    /// <summary>确保池根存在（幂等）。首次创建时清空 _pools；已存在时直接返回，不清字典。</summary>
+    private static void EnsureRoot()
+    {
+        if (_root != null) return;
+        _pools.Clear();                        // 池根节点被销毁 → 队列里的引用全部失效，字典必须清空
+        var go = new GameObject("[ObjectPool]");
+        _root = go.transform;
+        Object.DontDestroyOnLoad(go);
     }
 ```
 
 静态类无法感知场景事件，但"根被销毁"这个状态本身就是信号：字典里所有队列必然装着已死对象，
 `Clear()` 一次清空。**用惰性检查代替事件监听**——简单得近乎偷懒，但正确。
+
+**但"创建时顺便清空"埋了一个顺序陷阱（坑 84）**：重构前 `Prewarm/Get` 是"先 `GetQueue(prefab)` 登记队列 →
+再访问 `Root`"，而首次访问 `Root` 才会建根并 `_pools.Clear()`——清掉的正是**刚登记的那个空队列**。
+本地 `queue` 变量于是指向一个已从字典里移除的孤儿队列，预热出来的实例全 Enqueue 到孤儿里，
+永远拿不回来（之后每次 `Get` 都重新 `Instantiate`，预热白做）。
+因为只在"第一次建根"时发生，现象是**只丢一个预制体**，靠肉眼看 Hierarchy 几乎发现不了。
+
+修法就是把顺序钉死：抽出幂等的 `EnsureRoot()`，`Root` 属性、`Prewarm`、`Get` 一律**先建根、后取队列**。
+
+> **教训（值得抄进任何缓存代码）**：把"懒创建"和"创建时顺便清理"写在同一处时，必须显式回答
+> *清理的那一刻，别的东西是不是刚被登记进来？* 调用顺序敏感的函数，应当把顺序写进方法名或注释，而不是靠读者记住。
 
 ### 2.3.2 类注释里的两条使用约束
 
@@ -1029,11 +1136,14 @@ public static class ObjectPool
 敌人死亡后尸体要留 10 秒才销毁，"已死但仍在场上"的尸体塞回池里再发出来就是怪物 Bug。
 要池化就得为尸体单做一套状态复位——复杂度收益比不划算。**"什么时候不用池"是池章节更重要的半课**。
 
-### 2.3.4 一处注释与实现的出入
+### 2.3.4 一处注释与实现的出入（已修复，留作方法论）
 
-先读后写的回报来了：ObjectPool 的类注释写"栈式回收"，实际代码用的是 `Queue`（队列）。
-两者在"复用顺序无所谓"的池场景里行为等价（注释可能是早期设计残留）。这不是 Bug，
+本文档成稿时，ObjectPool 的类注释写"**栈式**回收"，实际代码用的是 `Queue`（队列）。
+两者在"复用顺序无所谓"的池场景里行为等价（注释是早期设计残留）。这不是 Bug，
 但它提醒你：**写文档、做复现，以代码为准，不以注释为准**——本文档所有代码块都直接取自源文件。
+
+> **后续**：阶段 6 后补已把类注释订正为"**队列式回收（FIFO）**"，出入消失。
+> 顺带在这段注释里补写了池根创建的**顺序约束**（坑 84）——注释与实现的一致性，本身也是可维护性的一部分。
 
 ## 2.4 GameManager：游戏流程状态机
 
@@ -1287,14 +1397,22 @@ GameEvents.OnUIClick += HandleUIClick;
    PlayerPrefs.SetFloat("Settings.Sensitivity", 6f);    // ④ 不重启再改盘
    GameSettings.ApplyAll();                            // ⑤ 再调用也读不到 6
    Debug.Log(GameSettings.Sensitivity);                // ⑥ 仍是 4 —— _loaded 守卫的效果
+   GameSettings.ReloadForNextSession();                // ⑦ 阶段6后补：显式丢弃缓存并重读
+   Debug.Log(GameSettings.Sensitivity);                // ⑧ 这次是 6 —— 正常做法走 setter，不走直写盘
    ```
 
    顺序很重要：②之前从未访问过 GameSettings，`_loaded` 还是 false，Load 才会真正读盘；
-   ⑤⑥则演示"只读一次"的缓存行为。想读到 6，重启 Play 模式即可。
+   ⑤⑥则演示"只读一次"的缓存行为；⑦⑧演示阶段 6 后补加上的**合法失效口**——
+   这才是"改完设置能生效"的正规路径（UI 侧对应的是 `GameSettings.SetSensitivity(6f)`，
+   它会同时写缓存、写盘并广播 `OnChanged`，连⑦都不用调）。
 
 4. **ObjectPool 自测**：临时脚本里对任意预制体（如 FX_BulletTrail）`Prewarm(p, 3)`，Hierarchy 出现
    `[ObjectPool]` 根且下面有 3 个 inactive 实例；`Get` 后 `Release`，再 `Get`——确认复用的是同一实例
-   （GetInstanceID 相同）；
+   （GetInstanceID 相同）。
+
+   > **注意（坑 84 的教训）**：只看 Hierarchy 有 3 个子物体**不足以**证明预热成功——重构前那 3 个实例
+   > 同样会出现在池根下，只是**没进队列**（Get 时重新 Instantiate）。要看的是"Get 拿到的是不是那 3 个之一"，
+   > 或反射查 `_pools` 的队列计数。视觉证据容易骗人，状态证据才是证据。
 5. **GameManager 部分自测**：Build Settings 已登记两场景后进 Play，临时脚本调
    `GameManager.Instance.Pause()`，观察：Scene 视图停止、Inspector 里 State 变 Paused；
    再调 `Resume()` 还原。**完整行为**（结算面板、禁操控）要到第 3、4 章玩家与第 6 章 UI 就绪后才能验收——
@@ -4066,7 +4184,7 @@ public void Restart()
 |------|------|--------------|
 | 场景对象 | Player、敌人、HUD、GameManager、AudioManager…… | **销毁**——挂在他们身上的订阅随之消失（前提：退订纪律执行过，静态事件列表不残留死引用） |
 | 跨场景对象 | `[ObjectPool]` 根物体（DontDestroyOnLoad，2.3.1）与**池内全部实例** | **幸存**——Release 时实例都 `SetParent(Root)` 挂到了 DontDestroyOnLoad 的根下，场景卸载销毁不了它们；这就是"重玩时池化对象直接沿用"的机制来源 |
-| static 数据 | GameEvents 的事件列表（阶段 6 后 22 个；退订后为空）、GameSettings 缓存（`_loaded` 与五个值）、ObjectPool 的 `_pools` 字典 | **幸存**——静态数据生命周期是整个应用域 |
+| static 数据 | GameEvents 的事件列表（阶段 6 后 22 个；退订后为空）、GameSettings 缓存（`_loaded` 与五个值，阶段 6 后补起由 `ReloadForNextSession` 在场景边界重置）、ObjectPool 的 `_pools` 字典 | **幸存**——静态数据生命周期是整个应用域；正因为它"幸存"，才必须在场景边界显式失效（坑 85） |
 | 磁盘 | PlayerPrefs（灵敏度/音量/FOV/自动射击） | **幸存**，下次会话还在 |
 
 上表中间那行值得单独强调：**重玩时池化对象直接沿用**——你第一局炸过的手雷、
@@ -4231,7 +4349,7 @@ YOU DIED / 清完第五波出绿色 VICTORY → 结算三行数据 → 重玩或
 | # | 问题 | 证据 | 说明与建议 |
 |---|------|------|------------|
 | 1 | **三处射线无 LayerMask**（玩家射击、敌人攻击、手雷瞄点） | 4.2.1 / 5.1.3 | 贴脸射击可能伤到自己、友军挡敌弹。生产化第一刀：加层掩码（准星已是范例，6.2） |
-| 2 | **PlayerPrefs 键名三处定义**（const / 字面量 / const） | 2.2.2 | 拼错即静默失效。统一引用 GameSettings 的 const |
+| 2 | **PlayerPrefs 键名多处定义**（const / 字面量 / const） | 2.2.2 | 拼错即静默失效。**阶段 6 后补已消除字面量直写**（两菜单写入统一走 `GameSettings.SetXxx`）；**读取侧仍各留一份 const**，彻底修法：键定义只放 GameSettings，读写都走它 |
 | 3 | **prefab 与场景实例漂移**：IK/Sway/HeadBob/GrenadeThrower 只在实例上 | 3.0 实测 | 重新拖 Player.prefab 进新场景会缺四组件。apply 回 prefab 一次解决 |
 | 4 | **枪口特效 Instantiate/Destroy 未池化** | 4.2.4 | ~~高频射击的 GC 点~~ **✅ 阶段 6 S6 已池化**（Callback 回池 + 预热 4，见 9.6.1）——且审计中连带发现并修复了粒子特效的池泄漏（Disable 后从不 Release） |
 | 5 | **Slider Fill 修复代码两份重复**（主菜单/暂停菜单） | 6.6 | 抽静态工具类 |
