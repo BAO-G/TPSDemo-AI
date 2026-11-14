@@ -265,6 +265,7 @@ public class NetworkSessionManager : MonoBehaviour
                 sb.Append(" e0(").Append(enemies[0].name)
                   .Append(" st=").Append(enemies[0].ReplicatedState)
                   .Append(" hp=").Append(enemies[0].ReplicatedHealth.ToString("F2"))
+                  .Append(" trig=").Append(enemies[0].TriggerCount)
                   .Append(" pos=").Append(enemies[0].transform.position.ToString("F1"))
                   .Append(')');
             }

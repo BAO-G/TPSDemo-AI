@@ -72,6 +72,17 @@ public class PickupRegistry : MonoBehaviour
 
     public void MarkConsumed(int index) => _consumed.Add(index);
 
+    /// <summary>已领走数量</summary>
+    public int ConsumedCount => _consumed.Count;
+
+    /// <summary>已领走索引快照（服务器下发给后加入的客户端，避免它们保留"幽灵拾取物"）</summary>
+    public int[] GetConsumedIndices()
+    {
+        var arr = new int[_consumed.Count];
+        _consumed.CopyTo(arr);
+        return arr;
+    }
+
     /// <summary>确定性排序：类型名 → 坐标（两端同场景同坐标，结果一致）</summary>
     private void EnsureSorted()
     {
@@ -95,6 +106,7 @@ public class PickupRegistry : MonoBehaviour
         if (!Mathf.Approximately(pa.x, pb.x)) return pa.x < pb.x ? -1 : 1;
         if (!Mathf.Approximately(pa.y, pb.y)) return pa.y < pb.y ? -1 : 1;
         if (!Mathf.Approximately(pa.z, pb.z)) return pa.z < pb.z ? -1 : 1;
-        return 0;
+        // 同类同坐标时用同级排序序号兜底：List.Sort 不稳定，同键会随排序算法产生不同顺序（审查 S9）
+        return a.transform.GetSiblingIndex().CompareTo(b.transform.GetSiblingIndex());
     }
 }

@@ -47,22 +47,26 @@ public class EnemyWaveGenerator : MonoBehaviour
 
     private void Start()
     {
-        // 联机 M3：波次是服务器独占模拟——纯客户端不刷怪、不推进波次
-        var nm = Unity.Netcode.NetworkManager.Singleton;
-        if (nm != null && !nm.IsServer)
-        {
-            Debug.Log("[EnemyWaveGenerator] 非服务器端：波次模拟已关闭（客户端只接收敌人副本）");
-            enabled = false;
-            return;
-        }
-
         _phaseTimer = firstWaveDelay;
         if (GameManager.Instance != null)
             GameManager.Instance.SetMaxWave(TotalWaves);
     }
 
+    /// <summary>
+    /// 联机 M3：波次是服务器独占模拟——纯客户端不推进波次、不刷怪。
+    /// 【不要在这里 enabled=false】一次性禁用不可逆：F8 面板 Leave 再 Host 之后波次会永久失效，
+    /// 且 Start 与 NetworkSessionManager.Start（StartHost）执行顺序不确定，可能把主机自己误判成客户端（审查 B2）。
+    /// 改为每次 Update 复查，天然可逆。
+    /// </summary>
+    private static bool IsPureClient()
+    {
+        var nm = Unity.Netcode.NetworkManager.Singleton;
+        return nm != null && nm.IsListening && !nm.IsServer;
+    }
+
     private void Update()
     {
+        if (IsPureClient()) return;   // 纯客户端不推进波次（可逆，见 IsPureClient 注释）
         if (waveConfig == null || waveConfig.waves == null || waveConfig.waves.Length == 0) return;
         // 非 Playing（暂停/结算）不推进波次（暂停 timeScale=0 时 deltaTime=0 天然冻结，此处防结算后仍刷怪）
         if (GameManager.Instance != null && GameManager.Instance.State != GameManager.GameState.Playing) return;
@@ -123,10 +127,26 @@ public class EnemyWaveGenerator : MonoBehaviour
         if (GameManager.Instance != null)
             GameManager.Instance.SetCurrentWave(CurrentWaveNumber);
         GameEvents.RaiseWaveStarted(CurrentWaveNumber);
-        // M1：玩家来源改注册表解析（运行时网络生成，序列化引用失效）
-        var thrower = ResolvePlayerThrower();
-        if (restockGrenadePerWave && thrower != null)
-            thrower.AddGrenades(1);
+
+        // M3：每波补雷发给**所有玩家**（旧写法只发 LocalPlayer = 主机自己，2 人局远程玩家永不被补给，审查 S3）
+        if (restockGrenadePerWave)
+        {
+            var registry = PlayerRegistry.Instance;
+            if (registry != null && registry.Players.Count > 0)
+            {
+                foreach (var player in registry.Players)
+                {
+                    if (player == null) continue;
+                    var t = player.GetComponent<GrenadeThrower>();
+                    if (t != null) t.AddGrenades(1);
+                }
+            }
+            else
+            {
+                var thrower = ResolvePlayerThrower();
+                if (thrower != null) thrower.AddGrenades(1);
+            }
+        }
 
         _phase = WavePhase.Spawning;
     }

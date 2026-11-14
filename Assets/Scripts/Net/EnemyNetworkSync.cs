@@ -121,10 +121,10 @@ public class EnemyNetworkSync : NetworkBehaviour
         _healthRatio.Value = _enemy.HealthRatio;
     }
 
-    public void BroadcastFire()
+    public void BroadcastFire(Vector3 muzzle, Vector3 hitPoint)
     {
         if (!IsServer) return;
-        FireRpc();
+        FireRpc(muzzle, hitPoint);
     }
 
     public void BroadcastHit()
@@ -148,7 +148,8 @@ public class EnemyNetworkSync : NetworkBehaviour
 
     private IEnumerator DespawnAfter(float delay)
     {
-        yield return new WaitForSeconds(delay);
+        // 用真实时间：M4 之前若有人按 Esc 暂停（timeScale=0），WaitForSeconds 会让尸体永不回收（审查 S12）
+        yield return new WaitForSecondsRealtime(delay);
         if (IsSpawned)
             NetworkObject.Despawn(true);
     }
@@ -157,11 +158,17 @@ public class EnemyNetworkSync : NetworkBehaviour
     //  Rpc（只发给客户端：主机自身在服务器侧已经本地播过）
     // ============================================================
 
+    /// <summary>
+    /// 开火表现：不只有动作，还要把枪声位置与弹道终点搬到客户端——
+    /// GameEvents.OnEnemyShot / OnBulletTrail 只在服务器侧广播，客户端不接管就完全听不到、看不到弹道（审查 B3）
+    /// </summary>
     [Rpc(SendTo.NotServer)]
-    private void FireRpc()
+    private void FireRpc(Vector3 muzzle, Vector3 hitPoint)
     {
         TriggerCount++;
         if (_animator != null) _animator.SetTrigger("Fire");
+        GameEvents.RaiseEnemyShot(muzzle);
+        GameEvents.RaiseBulletTrail(muzzle, hitPoint);
     }
 
     [Rpc(SendTo.NotServer)]
@@ -181,6 +188,8 @@ public class EnemyNetworkSync : NetworkBehaviour
             _animator.SetTrigger("Died");
         }
         if (_healthBar != null) _healthBar.HidePermanent();
+        // 客户端也要收到"敌人死亡"（击杀音效 / HUD 击杀数）；服务器侧已在 EnemyBase.Die 广播过
+        GameEvents.RaiseEnemyKilled(transform.position);
     }
 
     // ============================================================

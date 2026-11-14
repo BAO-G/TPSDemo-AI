@@ -123,6 +123,13 @@ public class EnemyBase : MonoBehaviour
             _state = EnemyState.Hunt;
     }
 
+    private void Awake()
+    {
+        // M3 审查 S1：血量在 Awake 就置满——OnNetworkSpawn 早于 Start，
+        // 否则 EnemyNetworkSync 会把 0 作为血量初值发给客户端（血条空血闪一下）
+        _currentHealth = maxHealth;
+    }
+
     private void Start()
     {
         _currentHealth = maxHealth;
@@ -673,7 +680,6 @@ public class EnemyBase : MonoBehaviour
         {
             _animator.SetTrigger("Fire");
         }
-        _net?.BroadcastFire();   // 联机 M3：客户端副本同步开火动作
 
         // 广播敌人开枪事件（音效/受击方向订阅）
         GameEvents.RaiseEnemyShot(transform.position);
@@ -709,6 +715,8 @@ public class EnemyBase : MonoBehaviour
         {
             // 命中：曳光到命中点，命中玩家才扣血（打墙/掩体无效）；传自身位置供受击方向指示器（S5）
             GameEvents.RaiseBulletTrail(origin, hit.point);
+            // 联机 M3：客户端副本同步开火动作 + 枪声 + 曳光（表现层事件只在服务器跑，必须随 Rpc 带过去）
+            _net?.BroadcastFire(origin, hit.point);
             var hitPlayer = hit.collider.GetComponentInParent<PlayerHealth>();
             if (hitPlayer != null)
                 hitPlayer.TakeDamage(attackDamage, transform.position);
@@ -716,7 +724,9 @@ public class EnemyBase : MonoBehaviour
         else
         {
             // 未命中任何物体：曳光打到射程尽头
-            GameEvents.RaiseBulletTrail(origin, origin + dir * maxDist);
+            Vector3 end = origin + dir * maxDist;
+            GameEvents.RaiseBulletTrail(origin, end);
+            _net?.BroadcastFire(origin, end);
         }
     }
 

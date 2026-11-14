@@ -61,6 +61,7 @@ public class PlayerCombatNetwork : NetworkBehaviour
     private readonly int[] _slotReserve = new int[SlotCount];
     private bool _serverInitialized;
     private float _lastServerShotTime = -999f;
+    private float _lastServerThrowTime = -999f;
     private Coroutine _reloadRoutine;
 
     // 服务器结算射线缓冲（NonAlloc，避免每次开火分配）
@@ -140,6 +141,16 @@ public class PlayerCombatNetwork : NetworkBehaviour
         _magazine.Value = _slotMagazine[0];
         _reserve.Value = _slotReserve[0];
         _serverInitialized = true;
+
+        // 后加入的客户端不知道哪些拾取物已被领走——下发已消耗索引，避免"踩上去捡不起来"的幽灵拾取物（审查 S2）
+        var pickupReg = PickupRegistry.Instance;
+        if (pickupReg != null && pickupReg.ConsumedCount > 0)
+        {
+            PickupStateClientRpc(pickupReg.GetConsumedIndices(), new ClientRpcParams
+            {
+                Send = new ClientRpcSendParams { TargetClientIds = new ulong[] { OwnerClientId } }
+            });
+        }
 
         Debug.Log("[CombatNet] server init " + Describe());
     }
@@ -481,6 +492,23 @@ public class PlayerCombatNetwork : NetworkBehaviour
             Destroy(pickup.gameObject);
     }
 
+    /// <summary>把"已领走"的拾取物索引同步给刚加入的玩家（后加入者本地销毁对应物件）</summary>
+    [ClientRpc]
+    private void PickupStateClientRpc(int[] consumedIndices, ClientRpcParams rpcParams = default)
+    {
+        if (consumedIndices == null) return;
+        var registry = PickupRegistry.Instance;
+        if (registry == null) return;
+
+        foreach (var index in consumedIndices)
+        {
+            registry.MarkConsumed(index);
+            var pickup = registry.Get(index);
+            if (pickup != null)
+                Destroy(pickup.gameObject);
+        }
+    }
+
     /// <summary>服务器结算医疗包：耗一枚、回固定血量（回血量取 PlayerHealth 配置）</summary>
     private void ServerHeal()
     {
@@ -502,6 +530,11 @@ public class PlayerCombatNetwork : NetworkBehaviour
         if (!IsServer || !_serverInitialized || _dead.Value) return;
         if (_grenades.Value <= 0) return;
         if (direction.sqrMagnitude < 0.25f) return;
+
+        // 服务器节流：客户端本地有投掷协程守卫，但伪造 RPC 可以同帧连发把库存一次掏空（审查 S4）
+        float minInterval = _thrower != null ? Mathf.Max(0.2f, _thrower.throwDelay * 0.8f) : 0.5f;
+        if (Time.time - _lastServerThrowTime < minInterval) return;
+        _lastServerThrowTime = Time.time;
 
         var prefab = _thrower != null ? _thrower.grenadePrefab : null;
         if (prefab == null) return;

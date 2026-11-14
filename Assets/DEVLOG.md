@@ -1942,6 +1942,31 @@ Play 验证时发现进入 Play 约 1 分钟后 `GameManager.State` 已是 `Game
 - **拾取物索引依赖静态摆放**：按 (类型, 坐标) 排序，若将来动态生成/移动拾取物需改为带 NetworkObject 的实体
 - **敌人状态 NetworkVariable 仅用于观测**：客户端表现由速度与触发器驱动，尚未做"按状态切动画层"（M5 可细化）
 
+### M3 审查修复（explore 子代理，2026-11-15 凌晨）
+
+初版提交 `ffa8f08` 后独立审查，结论「有条件通过」（0 崩溃级，3 项实质缺陷），已全部修复并复验：
+
+| 编号 | 问题 | 修法 |
+|------|------|------|
+| **B1（多目标视线误判）** | `EnemyPerception.CheckSight` 只看"第一个非自身命中是不是某个玩家"，不看是不是**目标本人**。A 站在敌人与 B 之间时会把 B 判成可见（`RaycastNonAlloc` 不保证按距离排序） | 改为取**最近的非自身命中**并比对 `PlayerHealth` 身份——只有"挡在最前面的就是目标"才算看得见 |
+| **B2（波次自门控不可逆）** | `EnemyWaveGenerator.Start` 里 `if (!IsServer) enabled=false`：① `Start` 与 `NetworkSessionManager.Start(StartHost)` 执行顺序不确定，主机可能把自己当客户端关掉；② 禁用不可逆，F8 Leave 再 Host 后波次永久失效 | 改为每次 `Update` 复查 `IsPureClient()` 直接 return，不再一次性禁用；主机/客户端角色切换天然可逆 |
+| **B3（客户端无敌人开火表现）** | 开火/命中/死亡的表现层事件（`RaiseEnemyShot`/`RaiseBulletTrail`/`RaiseEnemyKilled`）只在服务器侧广播，客户端敌人"抬手打人但无声、无火光、无弹道" | `FireRpc(muzzle, hitPoint)` 携带枪声位置与弹道终点，客户端补播 `OnEnemyShot` + `OnBulletTrail`；`DeathRpc` 补 `OnEnemyKilled` |
+
+同批采纳的改进：① `EnemyBase.Awake` 即置满血（消除新出生敌人血条的"空血闪一下"）；② 后加入客户端的已消耗拾取物经 `PickupStateClientRpc` 同步（不再出现"踩上去捡不起来"的幽灵拾取物）；③ 每波补雷发给**所有玩家**（旧写法只发主机）；④ 服务器手雷投掷节流（防伪造 RPC 同帧掏空库存）；⑤ NetworkTransform 阈值按实际带宽调整（敌人 0.02m/1.5° 且启用 `UseUnreliableDeltas`，手雷 0.01m/2°）；⑥ 联机不再预热手雷对象池；⑦ 拾取索引排序加同级序号兜底（`List.Sort` 不稳定）；⑧ 多人同时被听见时取最近者为情报点；⑨ 尸体回收改 `WaitForSecondsRealtime`（暂停时不冻结）。
+
+**坑 101：`NetworkTransform` 的默认阈值（0.001m / 0.01°）+ 可靠通道会让 14 个敌人每 tick 都判脏。** 手动改 YAML 字段会被 Unity 重存时按组件默认值覆盖，必须用 `SerializedObject` 改并 `SaveAssets` 才持久化。
+
+### 复验记录（修复后）
+
+| 检查点 | 结果 |
+|--------|------|
+| 编译 | 0 错 0 警 ✅ |
+| 构建 | 223.66 MB，0 error / 10 warning ✅ |
+| 客户端敌人开火表现 | 客户端敌人副本 `trig=13→15`（每个 Fire Rpc 都到达），枪声/曳光随 Rpc 在客户端播放 ✅ |
+| 敌人攻击正常 | 主机 hp 88→83 持续被压制，客户端副本状态 Attack ✅ |
+| 客户端无异常 | 客户端日志无 Exception/NullRef ✅ |
+| 波次可逆门控 | 代码级：`IsPureClient()` 每帧复查，Leave→Host 后波次可恢复（不再一次性禁用）✅ |
+
 ---
 
 ## 下一阶段

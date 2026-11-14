@@ -89,6 +89,8 @@ public class EnemyPerception : MonoBehaviour
         if (registry != null && registry.Players.Count > 0)
         {
             float nearestVisibleSqr = float.MaxValue;
+            float nearestHeardSqr = float.MaxValue;
+            Vector3 heardPos = Vector3.zero;
             foreach (var player in registry.Players)
             {
                 if (player == null || !player.IsAlive) continue;
@@ -98,24 +100,31 @@ public class EnemyPerception : MonoBehaviour
                 if (noise != null)
                 {
                     float radius = noise.CurrentNoiseRadius;
-                    if (radius > 0f && (player.transform.position - transform.position).sqrMagnitude < radius * radius)
+                    float sqr = (player.transform.position - transform.position).sqrMagnitude;
+                    if (radius > 0f && sqr < radius * radius)
                     {
                         _heard = true;
                         _hasIntel = true;
-                        _lastKnownPos = player.transform.position;
+                        // 多人同时被听见时取**最近**的那名为情报点（不是注册表顺序里的最后一个，审查 S10）
+                        if (sqr < nearestHeardSqr)
+                        {
+                            nearestHeardSqr = sqr;
+                            heardPos = player.transform.position;
+                        }
                     }
                 }
 
                 // 视觉：取最近的可视玩家作为当前目标
                 if (!CheckSight(player.transform)) continue;
-                float sqr = (player.transform.position - transform.position).sqrMagnitude;
-                if (sqr < nearestVisibleSqr)
+                float vsqr = (player.transform.position - transform.position).sqrMagnitude;
+                if (vsqr < nearestVisibleSqr)
                 {
-                    nearestVisibleSqr = sqr;
+                    nearestVisibleSqr = vsqr;
                     _visibleTarget = player.transform;
                 }
             }
             _visible = _visibleTarget != null;
+            if (_heard) _lastKnownPos = heardPos;
         }
         else if (_legacyPlayer != null)
         {
@@ -185,13 +194,28 @@ public class EnemyPerception : MonoBehaviour
             return true;
 
         int count = Physics.RaycastNonAlloc(origin, dir / losDist, _hitBuffer, losDist);
+
+        // M3 多目标：只有"最近的非自身命中就是目标本人"才算看得见。
+        // 旧写法只要第一个非自身命中是"某个玩家"就判可见 —— A 挡在敌人与 B 之间时会把 B 判成可见（审查 B1）。
+        // RaycastNonAlloc 不保证按距离排序，必须自己取最近。
+        int nearest = -1;
+        float nearestDist = float.MaxValue;
         for (int i = 0; i < count; i++)
         {
-            if (_hitBuffer[i].collider.transform.IsChildOf(transform))
-                continue;   // 自身碰撞体（头球/胶囊）不算遮挡
-            return _hitBuffer[i].collider.GetComponentInParent<PlayerHealth>() != null;
+            var col = _hitBuffer[i].collider;
+            if (col == null) continue;
+            if (col.transform.IsChildOf(transform)) continue;   // 自身碰撞体（头球/胶囊）不算遮挡
+            if (_hitBuffer[i].distance < nearestDist)
+            {
+                nearestDist = _hitBuffer[i].distance;
+                nearest = i;
+            }
         }
         // 没有任何非自身命中：目标点在玩家胶囊内的前提下正常必命中——异常几何保守判不可见
-        return false;
+        if (nearest < 0) return false;
+
+        var hitHealth = _hitBuffer[nearest].collider.GetComponentInParent<PlayerHealth>();
+        var targetHealth = target.GetComponent<PlayerHealth>();
+        return hitHealth != null && hitHealth == targetHealth;
     }
 }

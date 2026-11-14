@@ -52,7 +52,8 @@ public class GrenadeThrower : MonoBehaviour
         if (health != null)
             health.OnDeath += OnPlayerDeath;
 
-        if (grenadePrefab != null)
+        // 联机 M3：手雷走 Instantiate+Spawn（NetworkObject 不能与对象池复用共存，坑 99），不预处理池
+        if (grenadePrefab != null && !IsNetworked)
             ObjectPool.Prewarm(grenadePrefab, 2);
 
         // 通知 UI 初始数量
