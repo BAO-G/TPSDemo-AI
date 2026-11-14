@@ -26,19 +26,24 @@ public class GrenadeThrower : MonoBehaviour
     public Transform aimCamera;                     // TPSCamera，取视线方向
     [SerializeField] private PlayerInputHandler _inputHandler;
 
-    /// <summary>当前手雷数量（UI 读取）</summary>
-    public int GrenadeCount { get; private set; }
+    /// <summary>当前手雷数量（UI 读取）。联机 M2：读服务器复制值，本地不再记账</summary>
+    public int GrenadeCount => IsNetworked ? _combat.GrenadeCount : _localGrenades;
 
+    private int _localGrenades;         // 单机本地计数（联机时以服务器为准）
+    private PlayerCombatNetwork _combat; // M2：联机战斗权威
     private Animator _animator;
     private Coroutine _throwRoutine;
     private bool _isDead;
     private PlayerIdentity _identity;   // M0：投掷者身份（手雷归属 + 瞄准相机收敛点）
 
+    private bool IsNetworked => _combat != null && _combat.IsNetworked;
+
     private void Start()
     {
-        GrenadeCount = initialGrenades;
+        _localGrenades = initialGrenades;
         _animator = GetComponentInChildren<Animator>();
         _identity = GetComponent<PlayerIdentity>();
+        _combat = GetComponent<PlayerCombatNetwork>();
 
         if (_inputHandler == null)
             _inputHandler = GetComponent<PlayerInputHandler>();
@@ -68,13 +73,20 @@ public class GrenadeThrower : MonoBehaviour
             TryThrow();
     }
 
-    /// <summary>投掷：扣数量 → 播动画 → 延迟出手；投掷中不可连投</summary>
+    /// <summary>投掷：扣数量 → 播动画 → 延迟出手；投掷中不可连投（联机时扣数由服务器记账，M2 投掷物仍为本地物理）</summary>
     public void TryThrow()
     {
         if (GrenadeCount <= 0 || _throwRoutine != null) return;
 
-        GrenadeCount--;
-        GameEvents.RaiseGrenadeCountChanged(GrenadeCount);
+        if (IsNetworked)
+        {
+            _combat.RequestThrowGrenade();
+        }
+        else
+        {
+            _localGrenades--;
+            GameEvents.RaiseGrenadeCountChanged(_localGrenades);
+        }
 
         if (_animator != null)
             _animator.SetTrigger("Toss");
@@ -85,8 +97,13 @@ public class GrenadeThrower : MonoBehaviour
     /// <summary>增加手雷（拾取物/阶段5 用），广播数量变化</summary>
     public void AddGrenades(int count)
     {
-        GrenadeCount = Mathf.Min(GrenadeCount + count, maxGrenades);
-        GameEvents.RaiseGrenadeCountChanged(GrenadeCount);
+        if (IsNetworked)
+        {
+            _combat.RequestAddGrenades(count);
+            return;
+        }
+        _localGrenades = Mathf.Min(_localGrenades + count, maxGrenades);
+        GameEvents.RaiseGrenadeCountChanged(_localGrenades);
     }
 
     private IEnumerator ThrowRoutine()

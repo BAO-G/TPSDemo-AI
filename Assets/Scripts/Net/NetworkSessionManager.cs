@@ -34,7 +34,8 @@ public class NetworkSessionManager : MonoBehaviour
     private string _ipInput;
     private string _status = "Idle";
     private bool _showPanel = true;
-    private bool _probe;   // -probe：每 2 秒输出玩家位置探针日志（自动化测试用）
+    private bool _probe;   // -probe：每 2 秒输出玩家位置/战斗状态探针日志（自动化测试用）
+    private bool _autoShoot;   // -autoshoot：本地玩家每秒朝最近的另一名玩家开一枪（端到端伤害链路验收用）
     private bool _probeStarted;
 
     // 客户端 AI 门控缓存（不能用 GameObject.Find：Enemies 根默认未激活，Find 找不到）
@@ -86,6 +87,9 @@ public class NetworkSessionManager : MonoBehaviour
         _enemiesRoot = FindRoot("Enemies");
         _waveWasActive = _waveSystem != null && _waveSystem.activeSelf;
         _enemiesWasActive = _enemiesRoot != null && _enemiesRoot.activeSelf;
+
+        // M2：玩家快照仓库随 NetworkManager 常驻（断线重连地基，§4.3）
+        PlayerSnapshotStore.EnsureInstance(gameObject);
     }
 
     /// <summary>按名字在场景根物体里查找（包含未激活对象；GameObject.Find 只找激活对象）</summary>
@@ -118,8 +122,15 @@ public class NetworkSessionManager : MonoBehaviour
         {
             if (args[i] == "-lan") { lanMode = true; continue; }
             if (args[i] == "-probe") { _probe = true; continue; }
+            if (args[i] == "-autoshoot") { _autoShoot = true; continue; }
             if (args[i] == "-port" && i + 1 < args.Length && ushort.TryParse(args[i + 1], out var p)) { port = p; continue; }
         }
+
+        // 探针/自动射击不依赖连接事件：会话还没建立时也要出日志，便于自动化核对。
+        // 必须先于连接动作启动——连接分支里有 return，放在后面会永远执行不到（坑 88 的同源问题）
+        if (_probe || _autoShoot)
+            StartProbe();
+
         for (int i = 0; i < args.Length; i++)
         {
             if (args[i] == "-host" && !IsRunning) { Host(); return; }
@@ -130,6 +141,19 @@ public class NetworkSessionManager : MonoBehaviour
         if (autoHostWhenNoArgs && !IsRunning)
             Host();
     }
+
+    /// <summary>启动探针循环（幂等；编辑器侧也可由自动化脚本直接调用）</summary>
+    public void StartProbe()
+    {
+        if (_probeStarted) return;
+        _probeStarted = true;
+        StartCoroutine(ProbeLoop());
+    }
+
+    /// <summary>自动化验收：本地玩家每秒朝最近的另一名玩家开一枪（模拟真实射击请求）</summary>
+    public void StartAutoShoot() => _autoShoot = true;
+
+    public void StopAutoShoot() => _autoShoot = false;
 
     /// <summary>作为主机（同时是服务器与本机的客户端）；单人游戏也走这条路径（D16）</summary>
     public void Host()
@@ -196,14 +220,12 @@ public class NetworkSessionManager : MonoBehaviour
         _status = "Connected (clientId=" + clientId + ")";
         Debug.Log("[NetworkSessionManager] Connected clientId=" + clientId + " | server=" + _networkManager.IsServer + " | host=" + _networkManager.IsHost);
         ApplyServerClientGating();
-        if (_probe && !_probeStarted)
-        {
-            _probeStarted = true;   // 每个实例只起一条探针，避免主机侧日志叠加
-            StartCoroutine(ProbeLoop());
-        }
     }
 
-    /// <summary>测试探针：每 2 秒输出两端玩家位置/动画参数与 AI 门控状态，用于自动化核对同步</summary>
+    /// <summary>
+    /// 测试探针：输出两端玩家位置/动画参数/战斗状态与 AI 门控，用于自动化核对同步。
+    /// autoShoot 开启时以 1 秒节拍同时驱动自动射击（否则 2 秒）。
+    /// </summary>
     private System.Collections.IEnumerator ProbeLoop()
     {
         while (true)
@@ -216,14 +238,61 @@ public class NetworkSessionManager : MonoBehaviour
                 float animSpeed = anim != null ? anim.GetFloat("Speed") : -1f;
                 sb.Append(" | ").Append(p.name)
                   .Append(" local=").Append(p.IsLocalPlayer)
+                  .Append(" id=").Append(p.PlayerId)
                   .Append(" pos=").Append(p.transform.position.ToString("F2"))
                   .Append(" animSpeed=").Append(animSpeed.ToString("F2"));
+
+                var combat = p.Combat;
+                if (combat != null && combat.IsNetworked)
+                {
+                    sb.Append(" hp=").Append(combat.Health.ToString("F0"))
+                      .Append(" mag=").Append(combat.Magazine)
+                      .Append(" res=").Append(combat.Reserve)
+                      .Append(" widx=").Append(combat.WeaponIndex)
+                      .Append(" dead=").Append(combat.IsDead)
+                      .Append(" gren=").Append(combat.GrenadeCount)
+                      .Append(" kills=").Append(combat.Kills);
+                }
             }
             var wave = GameObject.Find("WaveSystem");
             sb.Append(" | waveActive=").Append(wave != null && wave.activeInHierarchy);
             Debug.Log(sb.ToString());
-            yield return new WaitForSeconds(2f);
+
+            if (_autoShoot)
+                AutoShootTick();
+            yield return new WaitForSeconds(_autoShoot ? 1f : 2f);
         }
+    }
+
+    /// <summary>自动化验收用的开火节拍：朝最近的另一名玩家打一枪（走正常 RequestShot 链路）</summary>
+    private void AutoShootTick()
+    {
+        var registry = PlayerRegistry.Instance;
+        if (registry == null) return;
+        var local = registry.LocalPlayer;
+        if (local == null || local.Combat == null || !local.Combat.IsNetworked) return;
+
+        PlayerIdentity target = null;
+        float nearest = float.MaxValue;
+        foreach (var p in registry.Players)
+        {
+            if (p == null || p == local || !p.IsAlive) continue;
+            float sqr = (p.transform.position - local.transform.position).sqrMagnitude;
+            if (sqr < nearest) { nearest = sqr; target = p; }
+        }
+
+        // 打空自动换弹：让自动化长跑能覆盖"客户端换弹请求 → 服务器结算"整条链路
+        if (local.Combat.Magazine <= 0)
+        {
+            local.Combat.RequestReload();
+            return;
+        }
+
+        if (target == null) return;
+
+        Vector3 origin = local.transform.position + Vector3.up * 1.35f;
+        Vector3 aim = target.transform.position + Vector3.up * 1.0f;
+        local.Combat.RequestShot(origin, (aim - origin).normalized);
     }
 
     private void HandleClientDisconnected(ulong clientId)

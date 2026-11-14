@@ -16,9 +16,13 @@ public class FirearmWeapon : MonoBehaviour
     private bool _isReloading;
     private float _nextFireTime;
     private PlayerIdentity _identity;               // M0：持有者身份（组件引用与 PlayerId 的唯一来源）
+    private PlayerCombatNetwork _combat;            // M2：联机战斗权威（为空=单机本地记账）
     private PlayerController _playerController;
     private PlayerADSController _adsController;
     private Animator _playerAnimator; // 玩家角色动画（阶段3接入，驱动射击/换弹动作）
+
+    /// <summary>是否处于联机会话：联机时弹药读服务器复制值、命中结算交服务器（M2）</summary>
+    private bool IsNetworked => _combat != null && _combat.IsNetworked;
 
     // 切枪弹药恢复（F1 修复）：WeaponManager 在实例化后、Start 前写入；-1 表示无缓存用默认满弹
     [HideInInspector] public int pendingMagazine = -1;
@@ -32,6 +36,7 @@ public class FirearmWeapon : MonoBehaviour
         {
             _playerController = _identity.Controller;
             _adsController = _identity.AdsController;
+            _combat = _identity.Combat;   // M2：联机战斗权威（可为空=单机）
         }
 
         // 武器挂在玩家子层级，从根节点向下找角色 Animator
@@ -89,20 +94,30 @@ public class FirearmWeapon : MonoBehaviour
             ) * direction;
         }
 
-        if (Physics.Raycast(origin.position, direction, out RaycastHit hit, weaponData.maxRange))
+        if (IsNetworked)
         {
-            ApplyHit(hit);
+            // 联机 M2（§4.2 方案 A）：客户端只上报 origin+direction，命中判定/伤害/扣弹全部由服务器做。
+            // 本地不结算伤害——否则会出现"客户端自己打死了敌人"的假命中（假命中回执只在服务器回执后显示）
+            _combat.RequestShot(origin.position, direction);
+        }
+        else
+        {
+            if (Physics.Raycast(origin.position, direction, out RaycastHit hit, weaponData.maxRange))
+            {
+                ApplyHit(hit);
+            }
+            _currentAmmo--;
         }
 
-        _currentAmmo--;
         _nextFireTime = Time.time + (60f / weaponData.fireRate);
         PlayMuzzleFlash();
 
         // 广播开枪事件（枪口位置 + 武器资产名，音效/噪音/曳光订阅）
         Transform muzzle = firePoint != null ? firePoint : origin;
         GameEvents.RaisePlayerShot(muzzle.position, weaponData.name);
-        // M0：玩法层双广播（带 PlayerId）
-        GameplayEvents.RaisePlayerShot(_identity != null ? _identity.PlayerId : -1, muzzle.position, weaponData.name);
+        // M0：玩法层双广播（带 PlayerId）。联机时改由服务器在结算时广播——噪音/敌人听觉只在服务器侧有意义
+        if (!IsNetworked)
+            GameplayEvents.RaisePlayerShot(_identity != null ? _identity.PlayerId : -1, muzzle.position, weaponData.name);
 
         if (_playerAnimator != null)
             _playerAnimator.SetTrigger("Fire");
@@ -136,14 +151,31 @@ public class FirearmWeapon : MonoBehaviour
             player.TakeDamage(weaponData.damage);
     }
 
-    /// <summary>换弹：从备弹池补充弹匣</summary>
+    /// <summary>换弹：从备弹池补充弹匣（联机时补弹由服务器结算，本地只锁射并等动画广播）</summary>
     public void Reload()
     {
-        if (weaponData == null || _isReloading || _currentAmmo >= weaponData.magazineSize)
+        if (weaponData == null || _isReloading)
             return;
-        if (_reserveAmmo <= 0)
+        if (GetCurrentAmmo() >= weaponData.magazineSize)
             return;
+        if (GetReserveAmmo() <= 0)
+            return;
+
+        if (IsNetworked)
+        {
+            _combat.RequestReload();
+            StartCoroutine(NetworkReloadWindowRoutine());
+            return;
+        }
         StartCoroutine(ReloadRoutine());
+    }
+
+    /// <summary>联机换弹窗口：只负责本地禁止开火，真实补弹在服务器（弹药变化经 NetworkVariable 回来）</summary>
+    private IEnumerator NetworkReloadWindowRoutine()
+    {
+        _isReloading = true;
+        yield return new WaitForSeconds(weaponData.reloadTime);
+        _isReloading = false;
     }
 
     private IEnumerator ReloadRoutine()
@@ -165,30 +197,37 @@ public class FirearmWeapon : MonoBehaviour
 
     public bool CanShoot()
     {
-        return weaponData != null && _currentAmmo > 0
+        return weaponData != null && GetCurrentAmmo() > 0
             && Time.time >= _nextFireTime && !_isReloading;
     }
 
     /// <summary>是否可以换弹（备弹>0且弹匣未满）</summary>
     public bool CanReload()
     {
-        return weaponData != null && _currentAmmo < weaponData.magazineSize
-            && _reserveAmmo > 0 && !_isReloading;
+        return weaponData != null && GetCurrentAmmo() < weaponData.magazineSize
+            && GetReserveAmmo() > 0 && !_isReloading;
     }
 
     /// <summary>是否正在换弹（供 IK 控制器判断左手是否让位）</summary>
     public bool IsReloading => _isReloading;
 
-    /// <summary>补充备弹（弹药拾取物调用）</summary>
+    /// <summary>补充备弹（弹药拾取物调用；联机时由服务器记账并回同步）</summary>
     public void AddReserveAmmo(int amount)
     {
+        if (IsNetworked)
+        {
+            _combat.RequestAddReserve(amount);
+            return;
+        }
         int max = weaponData != null ? weaponData.reserveAmmoMax : 999;
         _reserveAmmo = Mathf.Min(_reserveAmmo + amount, max);
     }
 
-    public int GetCurrentAmmo() => _currentAmmo;
+    /// <summary>当前弹匣（联机=服务器复制值，单机=本地记账）</summary>
+    public int GetCurrentAmmo() => IsNetworked ? _combat.Magazine : _currentAmmo;
 
-    public int GetReserveAmmo() => _reserveAmmo;
+    /// <summary>当前备弹（联机=服务器复制值，单机=本地记账）</summary>
+    public int GetReserveAmmo() => IsNetworked ? _combat.Reserve : _reserveAmmo;
 
     public int GetMaxAmmo() => weaponData != null ? weaponData.magazineSize : 0;
 

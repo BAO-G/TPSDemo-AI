@@ -1752,10 +1752,97 @@ Play 验证时发现进入 Play 约 1 分钟后 `GameManager.State` 已是 `Game
 
 ---
 
+## 联机 M2：战斗同步（2026-11-14 深夜）
+
+> **实施基准**：[MULTIPLAYER_PLAN.md](MULTIPLAYER_PLAN.md) v1.2 M2 节 | **分支**：`feature/multiplayer`
+> **目标**：射击 ServerRpc + 服务器权威结算；血量/弹药/武器切换 NetworkVariable；击杀/伤害归属接 GameplayEvents；
+> 触发型动画同步；玩家快照结构落地；PlayerNoiseEmitter 切身份订阅。
+> **安全前置**：全程只走 127.0.0.1 回环，未新增任何外联/云服务依赖。
+
+### 架构落地
+
+| 模块 | 实现 |
+|------|------|
+| 战斗权威（新组件） | `PlayerCombatNetwork`（NetworkBehaviour，挂玩家预制体根）：服务器是唯一写入方——血量/死亡/弹匣/备弹/武器槽/手雷/医疗包/击杀数共 8 个 NetworkVariable，写权限全部 `Server` |
+| 射击链路 | 客户端 `ShootServerRpc(origin, direction)` → 服务器校验（存活/弹药/射速/起点离心 ≤6m）→ 扣弹 → 服务器射线结算 → `ShotFxClientRpc`（全端曳光+表面特效+他人枪声）+ `ShotResultClientRpc`（仅开枪者：HitMarker/爆头） |
+| 客户端预测分层（§4.2） | 枪口焰/后坐/开火动画/本人枪声本地立即播；命中判定、伤害、死亡只信服务器回执（防假命中） |
+| 伤害入口收敛 | `PlayerHealth.TakeDamage` 在联机下只允许服务器结算（客户端调用直接丢弃），服务器写 `_health` NetworkVariable → 各端 `ApplyNetworkHealth` 刷 HUD |
+| 换弹 | 客户端 `ReloadServerRpc` → 服务器协程计时 → 一次性补弹并回写两个 NetworkVariable；客户端只锁射 + 等动画 RPC |
+| 切枪 | 客户端 `SwitchWeaponServerRpc` → 服务器改 `_weaponIndex` 并同步该槽弹药 → 全端 `WeaponManager.ApplyWeaponIndex` 换模型（服务器按槽记账，切枪不丢弹药） |
+| 触发型动画 | `NetworkPlayerAnimator` 新增 `TriggerAnimClientRpc`（Fire/Reload/Hit/Death/Throw）。**状态用 NetworkVariable、事件用 Rpc** 的分工：触发器是"一次性事件"，用 NetworkVariable 表达会因等值不复制而丢包 |
+| 目标化广播 | 开枪者排除（本人已本地播）、换弹/受击/死亡全端播、投掷排除本人——用 `ClientRpcParams.Send.TargetClientIds` 精确投递，避免同一动作双触发 |
+| 快照结构（§4.3） | `PlayerSnapshot`（clientId/playerId/血量/死亡/槽位/各槽弹匣备弹/医疗包/手雷/击杀/时刻）+ `PlayerSnapshotStore`（挂 NetworkManager 常驻物体，**非 static**）。玩家 Despawn（含掉线）时服务器自动采集 |
+| 噪音身份订阅（M0 审查遗留） | `PlayerNoiseEmitter` 从 `GameEvents.OnPlayerShot`（无身份）切到 `GameplayEvents.OnPlayerShot` 并按自身 PlayerId 过滤——远程玩家开枪不再膨胀本地玩家噪音半径 |
+| 受击指示器身份过滤 | `DamageIndicatorUI` 改订阅 `GameplayEvents.OnPlayerDamagedFrom(playerId, pos)`，只响本地玩家；受击音效/指示器只在 Owner 端触发（`HitClientRpc` 内 `IsOwner` 门控） |
+| 记分基础 | 服务器按 shooterClientId 累计每人击杀数（`_kills`），为 M4 记分板提供数据源；`EnemyBase.TakeDamage(damage, attackerId)` 的击杀归属链路继续生效 |
+| 自动化测试 | 新增 `-autoshoot`（本地玩家每秒朝最近另一名玩家走正常 RequestShot 链路，打空自动换弹）+ 探针扩展（每人 hp/mag/res/widx/dead/gren/kills） |
+
+### 新增文件（5）
+
+| 文件 | 职责 |
+|------|------|
+| `Scripts/Net/PlayerCombatNetwork.cs` | 战斗同步核心：8 个 NetworkVariable + 7 个 ServerRpc + 4 个 ClientRpc + 服务器结算/换弹/切枪/治疗/手雷记账 + 快照采集 |
+| `Scripts/Net/PlayerSnapshot.cs` | 快照数据结构（含单行摘要 ToString，日志/探针用） |
+| `Scripts/Net/PlayerSnapshotStore.cs` | 快照仓库（NetworkManager 常驻物体，非 static，会话结束随物体销毁） |
+| （修改）`Prefabs/Player_Network.prefab` | 根物体追加 `PlayerCombatNetwork` 组件（NGO 要求 NetworkBehaviour 集合全端一致，必须进预制体本体） |
+
+### 修改文件（9）
+
+| 文件 | 改动 |
+|------|------|
+| `PlayerHealth.cs` | 伤害入口分流（联机只服服务器）；新增 `ApplyNetworkHealth` / `ApplyNetworkMedkits` / `ApplyNetworkDeath`；`_networkStateApplied` 防止 Start 满血覆盖网络初值；医疗包/治疗改走服务器 |
+| `FirearmWeapon.cs` | 联机下不再本地射线结算，改 `RequestShot`；弹药读写切到服务器复制值；换弹/补弹走 RPC；保留单机原路径 |
+| `WeaponManager.cs` | 切枪意图上报 + `ApplyWeaponIndex`（全端换装）；`EnsureCurrentWeapon` 兜底远程副本未跑 Start；联机不写本地弹药缓存 |
+| `GrenadeThrower.cs` | 手雷数量改读服务器复制值（M2 只记数，投掷物本地物理留 M3） |
+| `PlayerIdentity.cs` | 新增 `Combat` 引用枢纽（沿用 M0"禁新增 Find"纪律） |
+| `NetworkPlayerAnimator.cs` | 新增 `PlayerAnimId` 常量与触发型动画 RPC（状态/事件分工）；调试用 `TriggerCount` |
+| `NetworkSessionManager.cs` | 快照仓库挂载；`-autoshoot` 与 `StartProbe/StartAutoShoot`；探针扩展；修正探针启动顺序 |
+| `PlayerNoiseEmitter.cs` | 枪声订阅切 `GameplayEvents` + PlayerId 过滤（M0 审查遗留 R-2 关闭） |
+| `DamageIndicatorUI.cs` | 受击指示器改订阅带身份的玩法总线 |
+
+### 验证记录（编辑器 Host + 独立构建 Join 127.0.0.1）
+
+| 检查点 | 结果 |
+|--------|------|
+| 编译 | 0 错 0 警 ✅ |
+| 构建 | StandaloneWindows64 223.65 MB，0 error / 10 warning（均为 liltoon 预处理既有项）✅ |
+| 玩家装配 | `PlayerCombatNetwork` 随预制体生成：hp=100 / mag=30 / res=120 / widx=0 / gren=3 / med=3，武器实例数=1（无重复）✅ |
+| 服务器权威扣弹 | 主机射击 mag 30→29；客户端连续射击 mag 30→0 全过程两端读数一致 ✅ |
+| 主机→客户端伤害 | 主机 `RequestShot` 命中客户端：客户端 hp 100→75，主机侧同值；两端一致 ✅ |
+| 客户端→服务器伤害 | 客户端自动射击命中主机：hp 100→0、dead=true，主机 GameOver、客户端仍 Playing（per-player 死亡规则）✅ |
+| 敌人→远程玩家伤害 | 服务器敌人攻击远程玩家副本：客户端 hp 100→83/97，经 NetworkVariable 到达 ✅ |
+| 换弹（客户端发起） | 打空自动换弹：mag 30、res 120→90（服务器结算），主机侧读到同值 ✅ |
+| 切枪同步 | 主机 `RequestWeaponSwitch(1)` → 两端 widx=1、mag=40、res=160，客户端远程头像换 SMG，武器实例数=1 ✅ |
+| 触发型动画 | 主机侧远程副本 `TriggerCount=16`（客户端 16 次开火的 Fire RPC）；死亡 Death RPC 到达 +1 ✅ |
+| 快照落地 | 客户端掉线（进程被杀，超时判定）→ 服务器自动采集 `clientId=1 playerId=1 hp=63 mag=[30,40,12] res=[120,160,60] med=3 gren=3 kills=0` ✅ |
+| 端口安全 | `netstat` 仅 `UDP 127.0.0.1:7777` ✅ |
+| 截图 | `Assets/Screenshots/M2_combat_sync_verify.png`（双人同屏）、`M2_combat_sync_two_players.png` |
+
+### 坑（M2 新增）
+
+| # | 现象 | 根因与修法 |
+|---|------|-----------|
+| **91** | 客户端射击完全无效（弹药不掉、无伤害、无报错） | `RequestShot` 等客户端入口用 `_serverInitialized` 守卫，而该标志只在服务器 `ServerInitRoutine` 里置位——客户端永远 false，请求被静默吞掉。**修法：请求入口只判 `IsSpawned/_dead/IsOwner`，服务器侧方法内部再判初始化完成。** 同理适用于任何"服务器专属状态"绝不能出现在客户端守卫里 |
+| **92** | 构建版 `-probe`/`-autoshoot` 不生效 | 探针启动写在 `-host/-join` 分支之后，而这两个分支里有 `return`，永远执行不到（与坑 88 同源，换了个位置再现）。**修法：先解析全部开关并启动探针，再执行连接动作** |
+| **93** | 远程玩家切枪后出现"两把枪"（模型叠加、实例数=2） | `PlayerNetworkSetup` 禁用了远程副本的 `WeaponManager`，其 `Start` 从未执行 → `_currentWeapon` 为 null → `EquipWeapon` 只 Instantiate 不 Destroy 旧的。**修法：`EnsureCurrentWeapon()` 在换装前懒解析已装备武器** |
+| **94** | 客户端血量/弹药被重置为满值 | `OnNetworkSpawn` 早于 `Start`，而 `PlayerHealth.Start` 无条件写满血、`FirearmWeapon.Start` 写满弹 → 覆盖网络初值。**修法：`_networkStateApplied` 门控 Start 初始化 + OnNetworkSpawn 显式装配复制值。** 另注意 NGO 的 `OnValueChanged` 不对初始值回调，初值必须手动装配一次 |
+| 95（测试方法） | 多玩家下 `FindObjectOfType<PlayerIdentity>()` 返回任意一个 | 验证脚本按 `IsLocalPlayer` 过滤，否则会读到队友副本，误判"血量没掉/还是满血" |
+
+### 已知限制（排期在后续阶段）
+
+- **手雷投掷物仍是本地物理**：服务器只做数量记账（防刷），爆炸伤害/轨迹/归属仍在本端结算——M3 改服务器生成 NetworkObject 手雷
+- **客户端看不到敌人**：敌人无 NetworkObject（M3），因此客户端本地没有射击目标，自动射击只能打玩家；客户端 `CrosshairController` 的"准星在敌人上"自动射击在联机下不生效（同因）
+- **两人同点出生**：玩家出生点仍取预制体位置，两个客户端会叠在一起（M4 大厅按玩家分派出生点）
+- **远程玩家换弹"结束"音效**只在主机侧播放（动画 RPC 只承载开始，结束由服务器协程触发）
+- **断线重连只到"快照结构 + 掉线自动采集"**：恢复流程（按快照重建玩家）属 M4；且当前 PlayerId=ClientId，重连会拿到新 id，M4 需引入稳定身份键
+- **主机掉线 = 会话终结**（Listen Server 固有限制，NGO 无主机迁移）
+
+---
+
 ## 下一阶段
 
 > **联机改造已立项（2026-11-14）**：项目方向变更为联网多人（学习目的），规划基准迁移至 [MULTIPLAYER_PLAN.md](MULTIPLAYER_PLAN.md) v1.2（D14 ListenServer+NGO+**Unity Transport 直连**——原 Relay/Lobby 已于当日晚因国内访问不确定性修订放弃 / D15 击倒可救 / D16 单机=1人房间 / D17 六人上限），开发分支 `feature/multiplayer`。单机阶段 4A~4F、阶段5、阶段6 已全部完成；4B 音效因 fal.ai Key 未配置长期挂起。
-> 联机执行顺序：**M0 解耦地基（2026-11-14 完成）** → **M1 会话与移动（2026-11-14 完成）** → **M2 战斗同步**（射击 ServerRpc + 服务器结算 + 血量/弹药 NetworkVariable + 触发型动画同步 + 快照结构）→ **M3 AI 与波次多人化** → **M4 流程与 UX（含 D15 倒地救援）** → **M5 强化收官**。
+> 联机执行顺序：**M0 解耦地基（2026-11-14 完成）** → **M1 会话与移动（2026-11-14 完成）** → **M2 战斗同步（2026-11-14 完成）** → **M3 AI 与波次多人化**（敌人服务器独占 + NetworkObject.Spawn + 多目标感知 + 手雷服务器物理 + 拾取仲裁）→ **M4 流程与 UX（含 D15 倒地救援）** → **M5 强化收官**。
 
 > **历史规划基准**：[DEVELOPMENT_PLAN.md](file:///k:/Unity/UnityProject/AI%20Test/Assets/DEVELOPMENT_PLAN.md)（2026-09-06 创建）——总规划（D1~D17）、差距分析、接口定义、测试策略。
 > **阶段5 实施基准（2026-09-30 已确认）**：[PHASE5_PLAN.md](file:///k:/Unity/UnityProject/AI%20Test/Assets/PHASE5_PLAN.md)——决策 D5~D7、WaveConfig 数据设计、S1~S6 实施步骤。

@@ -30,6 +30,12 @@ public class WeaponManager : MonoBehaviour
     // M0：准星控制器缓存（替代每帧 FindAnyObjectByType 全局查找；表现层组件，客户端本地一份）
     private CrosshairController _crosshair;
 
+    // M2：联机战斗权威（为空=单机）。联机时切枪走服务器，弹药由服务器记账
+    private PlayerCombatNetwork _combat;
+
+    /// <summary>是否处于联机会话</summary>
+    private bool IsNetworked => _combat != null && _combat.IsNetworked;
+
     // F1 修复：各槽位弹药缓存（切枪销毁前保存、切回时恢复，不再刷满弹）
     private readonly Dictionary<int, (int mag, int reserve)> _ammoCache = new();
 
@@ -39,6 +45,7 @@ public class WeaponManager : MonoBehaviour
             weaponHolder = transform.Find("WeaponHolder");
         _inputHandler = GetComponent<PlayerInputHandler>();
         _animator = GetComponentInChildren<Animator>();
+        _combat = GetComponent<PlayerCombatNetwork>();
 
         if (weaponHolder != null)
         {
@@ -49,6 +56,10 @@ public class WeaponManager : MonoBehaviour
                 _lastReserve = _currentWeapon.GetReserveAmmo();
             }
         }
+
+        // 联机：晚加入/重连时按服务器槽位对齐已装备武器
+        if (IsNetworked && _combat.WeaponIndex != _currentWeaponIndex)
+            ApplyWeaponIndex(_combat.WeaponIndex);
     }
 
     private void Update()
@@ -58,7 +69,18 @@ public class WeaponManager : MonoBehaviour
         // 切枪检测（武器不存在时也允许切换）
         int switchIndex = _inputHandler.GetWeaponSwitchIndex();
         if (switchIndex >= 0)
-            TrySwitchWeapon(switchIndex);
+        {
+            if (IsNetworked)
+            {
+                // 联机：切枪意图上报服务器，槽位以 NetworkVariable 为准（全端据此换模型）
+                if (switchIndex != _currentWeaponIndex)
+                    _combat.RequestWeaponSwitch(switchIndex);
+            }
+            else
+            {
+                TrySwitchWeapon(switchIndex);
+            }
+        }
 
         if (_currentWeapon == null) return;
 
@@ -112,6 +134,38 @@ public class WeaponManager : MonoBehaviour
         _animator?.SetTrigger("ChangeWeapon");
     }
 
+    /// <summary>
+    /// 联机 M2：按服务器槽位换装（槽位 NetworkVariable 变化时全端调用，拥有者也走这条）。
+    /// 联机不写本地弹药缓存——各槽弹药由服务器按槽记账，客户端读到的是复制值。
+    /// </summary>
+    public void ApplyWeaponIndex(int index)
+    {
+        if (weapons == null || index < 0 || index >= weapons.Length || weapons[index] == null)
+            return;
+
+        // 远程副本的 WeaponManager 被 PlayerNetworkSetup 禁用，Start 从未执行——
+        // 这里必须先解析"当前已装备武器"，否则 EquipWeapon 会在旧枪之外再叠一把新枪
+        EnsureCurrentWeapon();
+        if (index == _currentWeaponIndex && _currentWeapon != null)
+            return;
+
+        int oldIndex = _currentWeaponIndex;
+        _currentWeaponIndex = index;
+        EquipWeapon(weapons[index], IsNetworked ? -1 : oldIndex);
+        // 触发切枪动画（ChangeWeapon 层）
+        _animator?.SetTrigger("ChangeWeapon");
+    }
+
+    /// <summary>懒解析武器支架/当前武器/动画器（远程副本未跑 Start 时的兜底）</summary>
+    private void EnsureCurrentWeapon()
+    {
+        if (weaponHolder == null) return;
+        if (_currentWeapon == null)
+            _currentWeapon = weaponHolder.GetComponentInChildren<FirearmWeapon>();
+        if (_animator == null)
+            _animator = GetComponentInChildren<Animator>();
+    }
+
     /// <summary>装备武器；oldSlotIndex 为换下武器的槽位（用于保存其弹药缓存）</summary>
     public void EquipWeapon(GameObject weaponPrefab, int oldSlotIndex = -1)
     {
@@ -135,7 +189,7 @@ public class WeaponManager : MonoBehaviour
         else
         {
             // F1：槽位有缓存则写入挂起值，武器 Start 时恢复（Instantiate 后 Start 延迟执行，直接 Set 会被覆盖）
-            if (_ammoCache.TryGetValue(_currentWeaponIndex, out var cached))
+            if (!IsNetworked && _ammoCache.TryGetValue(_currentWeaponIndex, out var cached))
             {
                 _currentWeapon.pendingMagazine = cached.mag;
                 _currentWeapon.pendingReserve = cached.reserve;

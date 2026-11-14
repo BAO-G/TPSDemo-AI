@@ -123,6 +123,7 @@
 | **M0 解耦地基**（不含任何网络代码） | GameEvents 事件加身份参数（只增不改）；消灭 Camera.main / FindWithTag("Player") 单玩家假设（改引用注入）；表现层/逻辑层分层审计 | 单机行为零回归（现有回归清单全过） | 无，最优先 |
 | **M1 会话与移动** | 接入 NGO/UTP **直连**（本机双实例 127.0.0.1 + 局域网 IP）；NetworkManager + 玩家 NetworkObject 预制体；主菜单 Host / Join（输入 IP）；移动同步 + 远程玩家渲染与动画。**M0 审查补充（2026-11-14）**：① PlayerIdentity 目前只挂在场景预制体实例覆盖上，制作 NetworkObject 玩家预制体时必须把该组件移入预制体本体，否则动态生成的玩家无身份、注册表为空、索敌全灭；② 复核本地玩家相机与 Camera.main 的唯一性关系（GrenadeThrower 瞄准已切至 identity.AimCamera）。**M1 实施偏差（2026-11-14 晚，已记录）**：入口先用游戏内 F8 调试面板 + 命令行（无参数自动 Host 保证单人可玩），正式大厅 UI 顺延 M4；客户端在 M1 采用"关闭波次/敌人"的最小化门控，服务器独占 AI 属 M3 | 双端互见移动/视角/动画（本机双实例 + 局域网双机；局域网双机待用户环境验证） | M0 |
 | **M2 战斗同步** | 射击 ServerRpc + 服务器结算；血量/弹药/死亡 NetworkVariable；武器切换同步；**玩家快照结构落地**。**M0 审查补充（2026-11-14）**：PlayerNoiseEmitter 仍订阅不带身份的 GameEvents.OnPlayerShot（注释直言"枪声源就是玩家自身"），联机后远程玩家开枪会误膨胀本地玩家噪音半径——本阶段先切订阅 GameplayEvents.OnPlayerShot（带 PlayerId 过滤）作过渡，M3 彻底重构为感知查询注册表 | 双端互射目标、伤害一致 | M1 |
+| ~~M2 完成记录（2026-11-14 深夜）~~ | 见 DEVLOG「联机 M2：战斗同步」。`PlayerCombatNetwork` 承担全部战斗权威（8 个 NetworkVariable + ServerRpc/ClientRpc 双通道 + 快照采集）；PlayerNoiseEmitter 身份订阅与 DamageIndicatorUI 身份过滤同步关闭；**M2 遗留到 M3**：手雷投掷物仍本地物理（服务器只记数）、客户端仍无敌人目标；**遗留到 M4**：出生点分派、断线恢复流程与稳定身份键 | ✅ 0 错 0 警 + 双实例双向伤害一致 + 快照采集实证 | — |
 | **M3 AI 与波次多人化** | 敌人服务器独占 + 多目标感知/噪音；波次 NetworkObject.Spawn + Hunt 锚点分派；手雷服务器物理；拾取仲裁 | 2 人完整打完一局波次 | M2 |
 | **M4 流程与 UX** | 联机大厅 UI；暂停菜单改造（去 timeScale）；**倒地/救援系统（D15：倒地状态+队友交互扶起+全员倒地判负）**；记分板；断线重连 | 全流程多人闭环 | M3 |
 | **M5 强化收官** | 插值调优、带宽审计、服务器校验加固、双实例回归矩阵（Multiplayer Play Mode） | 性能与稳定性达标 | M4 |

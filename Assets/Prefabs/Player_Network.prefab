@@ -686,3 +686,15 @@ MonoBehaviour:
   _returnSmooth: 8
   _crouchMultiplier: 0.5
   _adsMultiplier: 0.4
+--- !u!114 &4820115973765840712
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 7513705522668592013}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 1cff1ef83ee71f24a8a9a8aef2cc39d2, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: 

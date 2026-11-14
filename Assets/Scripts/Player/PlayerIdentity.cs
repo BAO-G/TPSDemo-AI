@@ -21,6 +21,8 @@ public class PlayerIdentity : MonoBehaviour
     public PlayerADSController AdsController { get; private set; }
     /// <summary>噪音发射器（同物体缓存，敌人听觉查询用）</summary>
     public PlayerNoiseEmitter NoiseEmitter { get; private set; }
+    /// <summary>联机战斗权威（M2，未联网时为 null；武器/血量/手雷读它取服务器记账）</summary>
+    public PlayerCombatNetwork Combat { get; private set; }
 
     /// <summary>
     /// 是否本地玩家（联机 M1：由 PlayerNetworkSetup 按 IsOwner 设置）。
@@ -62,6 +64,7 @@ public class PlayerIdentity : MonoBehaviour
         Controller = GetComponent<PlayerController>();
         AdsController = GetComponent<PlayerADSController>();
         NoiseEmitter = GetComponent<PlayerNoiseEmitter>();
+        Combat = GetComponent<PlayerCombatNetwork>();
     }
 
     private void OnEnable()

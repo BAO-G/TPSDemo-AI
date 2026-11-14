@@ -39,18 +39,21 @@ public class DamageIndicatorUI : MonoBehaviour
 
     private void OnEnable()
     {
-        GameEvents.OnPlayerDamagedFrom += HandleDamagedFrom;
+        // 联机 M2：改用带 PlayerId 的玩法总线——远程队友受击不应在本端闪指示器
+        GameplayEvents.OnPlayerDamagedFrom += HandleDamagedFrom;
     }
 
     private void OnDisable()
     {
-        GameEvents.OnPlayerDamagedFrom -= HandleDamagedFrom;
+        GameplayEvents.OnPlayerDamagedFrom -= HandleDamagedFrom;
     }
 
     /// <summary>受击：以相机水平朝向为 0°（屏幕正上），扇形旋转指向攻击来向</summary>
-    private void HandleDamagedFrom(Vector3 sourcePos)
+    private void HandleDamagedFrom(int playerId, Vector3 sourcePos)
     {
         if (sourcePos == Vector3.zero) return;   // 来源未知不显示
+        var local = PlayerRegistry.Instance != null ? PlayerRegistry.Instance.LocalPlayer : null;
+        if (local != null && local.PlayerId != playerId) return;   // 不是本地玩家受击
         var cam = Camera.main;
         if (cam == null) return;
 
