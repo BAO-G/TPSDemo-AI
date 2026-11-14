@@ -1662,10 +1662,19 @@ Play 验证时发现进入 Play 约 1 分钟后 `GameManager.State` 已是 `Game
 
 ---
 
+## 联机 D14 修订：放弃 Relay/Lobby，改 Unity Transport 直连（2026-11-14 晚）
+
+- **原因**：Relay/Lobby 依赖 Unity Gaming Services（海外云服务），国内网络访问存在不确定性；且本项目为学习用途——Relay 只解决 NAT 穿透、Lobby 只解决房间列表，与"理解网络游戏如何开发"这一目标无关。
+- **决议（用户确认）**：M1~M3 走 **Unity Transport 直连**——本机双实例（127.0.0.1）+ 局域网 IP 双机即可完成全部核心概念学习（服务器权威/状态同步/RPC/插值/所有权/断线重连）；公网联机留作**后期可选**（内网穿透 frp/花生壳 或 VPS 专用服务器）。
+- **文档同步**：MULTIPLAYER_PLAN 升 **v1.2**（§2.1 结论、§2.2 理由、§3 MainMenu 行、§4.3 重连方式、§5 M1、D14、R3、R7）；DEVELOPMENT_PLAN D14 同步。
+- **对实施的影响**：M1 少装两个 UGS 包、无 Unity 账号/外网依赖；"连接方式"由 Relay join code 改为**输入主机 IP**。其余架构（Listen Server、ClientAuth 移动、服务器结算）不变。
+
+---
+
 ## 下一阶段
 
-> **联机改造已立项（2026-11-14）**：项目方向变更为联网多人（学习目的），规划基准迁移至 [MULTIPLAYER_PLAN.md](MULTIPLAYER_PLAN.md) v1.1（D14 ListenServer+NGO+Relay / D15 击倒可救 / D16 单机=1人房间 / D17 六人上限），开发分支 `feature/multiplayer`。单机阶段 4A~4F、阶段5、阶段6 已全部完成；4B 音效因 fal.ai Key 未配置长期挂起。
-> 联机执行顺序：**M0 解耦地基（2026-11-14 完成）** → **M1 会话与移动**（Relay/Lobby 接入、NetworkManager、玩家 NetworkObject 预制体、移动同步）→ **M2 战斗同步** → **M3 AI 与波次多人化** → **M4 流程与 UX（含 D15 倒地救援）** → **M5 强化收官**。
+> **联机改造已立项（2026-11-14）**：项目方向变更为联网多人（学习目的），规划基准迁移至 [MULTIPLAYER_PLAN.md](MULTIPLAYER_PLAN.md) v1.2（D14 ListenServer+NGO+**Unity Transport 直连**——原 Relay/Lobby 已于当日晚因国内访问不确定性修订放弃 / D15 击倒可救 / D16 单机=1人房间 / D17 六人上限），开发分支 `feature/multiplayer`。单机阶段 4A~4F、阶段5、阶段6 已全部完成；4B 音效因 fal.ai Key 未配置长期挂起。
+> 联机执行顺序：**M0 解耦地基（2026-11-14 完成）** → **M1 会话与移动**（NGO/UTP 直连：本机双实例+局域网 IP、NetworkManager、玩家 NetworkObject 预制体、移动同步）→ **M2 战斗同步** → **M3 AI 与波次多人化** → **M4 流程与 UX（含 D15 倒地救援）** → **M5 强化收官**。
 
 > **历史规划基准**：[DEVELOPMENT_PLAN.md](file:///k:/Unity/UnityProject/AI%20Test/Assets/DEVELOPMENT_PLAN.md)（2026-09-06 创建）——总规划（D1~D17）、差距分析、接口定义、测试策略。
 > **阶段5 实施基准（2026-09-30 已确认）**：[PHASE5_PLAN.md](file:///k:/Unity/UnityProject/AI%20Test/Assets/PHASE5_PLAN.md)——决策 D5~D7、WaveConfig 数据设计、S1~S6 实施步骤。

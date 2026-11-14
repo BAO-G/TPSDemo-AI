@@ -64,7 +64,7 @@
 | D2 | 事件总线规模 | **轻量静态事件**（静态类 + `event Action` 字段） | 符合现有代码风格；不引入 LightDev 式反射框架 |
 | D3 | 游戏模式 | **波次生存** | 解决"杀完 8 个固定敌人即空场、无目标"问题 |
 | D4 | 执行顺序 | 按 **4A → 4B → 4C → 4D → 4E → 4F → 阶段5 → 阶段6** 任务包推进 | 基础设施先行，避免返工 |
-| D14 | 联机拓扑 | **C/S + Listen Server + Netcode for GameObjects 1.12.2 + Relay/Lobby**，合作 PvE | 2026-11-14 用户确认（详见 MULTIPLAYER_PLAN.md） |
+| D14 | 联机拓扑 | **C/S + Listen Server + Netcode for GameObjects 1.12.2 + Unity Transport 直连**（不采用 Relay/Lobby），合作 PvE | 2026-11-14 用户确认；当日晚修订为直连（详见 MULTIPLAYER_PLAN.md v1.2） |
 | D15 | 多人死亡规则 | **击倒可救**：倒地状态 + 队友扶起；全员倒地判负 | 2026-11-14 用户确认 |
 | D16 | 单机保留策略 | **单机 = 1 人房间（host 模式），单代码路径** | 2026-11-14 用户确认 |
 | D17 | 联机人数上限 | **6 人** | 2026-11-14 用户确认 |
