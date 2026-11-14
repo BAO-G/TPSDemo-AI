@@ -130,6 +130,12 @@ public class PlayerHealth : MonoBehaviour
         OnMedkitChanged?.Invoke(_medkitCount);
     }
 
+    /// <summary>联机受击表现（只有 Owner 端调用）：触发实例事件（HUD 红屏闪光），不改血量</summary>
+    public void NotifyNetworkDamaged(float amount)
+    {
+        OnDamaged?.Invoke(amount);
+    }
+
     /// <summary>死亡状态复制到达（全端）：播死亡动画并广播本地事件（GameManager 只认本地玩家）</summary>
     public void ApplyNetworkDeath()
     {
@@ -161,20 +167,21 @@ public class PlayerHealth : MonoBehaviour
         return true;
     }
 
-    /// <summary>直接回血（不受医疗包限制，用于测试或特殊效果；联机下请走医疗包，避免与服务器记账冲突）</summary>
+    /// <summary>直接回血（不受医疗包限制）。联机下该路径无效——回血必须走服务器医疗包结算，避免客户端伪造血量</summary>
     public void Heal(float amount)
     {
         if (amount <= 0f) return;
+        if (IsNetworked) return;   // M2 审查 S3：本地直改血在网络态下会被服务器复制值覆盖，直接禁用
         _currentHealth = Mathf.Min(maxHealth, _currentHealth + amount);
         OnHealthChanged?.Invoke(_currentHealth, maxHealth);
     }
 
-    /// <summary>增加医疗包（拾取物调用）</summary>
+    /// <summary>增加医疗包（拾取物调用；联机时数量由服务器固定发放）</summary>
     public void AddMedkit(int count)
     {
         if (IsNetworked)
         {
-            _combat.RequestAddMedkit(count);
+            _combat.RequestAddMedkit();
             return;
         }
         _medkitCount = Mathf.Min(_medkitCount + count, maxMedkits);

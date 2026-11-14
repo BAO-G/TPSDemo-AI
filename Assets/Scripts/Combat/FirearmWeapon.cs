@@ -211,12 +211,13 @@ public class FirearmWeapon : MonoBehaviour
     /// <summary>是否正在换弹（供 IK 控制器判断左手是否让位）</summary>
     public bool IsReloading => _isReloading;
 
-    /// <summary>补充备弹（弹药拾取物调用；联机时由服务器记账并回同步）</summary>
+    /// <summary>补充备弹（弹药拾取物调用；联机时数量由服务器按 WeaponData 配置发放）</summary>
     public void AddReserveAmmo(int amount)
     {
         if (IsNetworked)
         {
-            _combat.RequestAddReserve(amount);
+            // 只上报"我拾取了"，具体加多少由服务器决定（防客户端传值刷弹，M2 审查 B2）
+            _combat.RequestAddReserve();
             return;
         }
         int max = weaponData != null ? weaponData.reserveAmmoMax : 999;

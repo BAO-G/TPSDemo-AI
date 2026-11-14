@@ -61,6 +61,7 @@ public class PlayerCombatNetwork : NetworkBehaviour
     private readonly int[] _slotReserve = new int[SlotCount];
     private bool _serverInitialized;
     private float _lastServerShotTime = -999f;
+    private float _lastPickupTime = -999f;   // 拾取类请求的服务器冷却（防直接刷 RPC 顶满资源）
     private Coroutine _reloadRoutine;
 
     // 服务器结算射线缓冲（NonAlloc，避免每次开火分配）
@@ -104,8 +105,10 @@ public class PlayerCombatNetwork : NetworkBehaviour
         _medkits.OnValueChanged -= HandleMedkitsChanged;
         _grenades.OnValueChanged -= HandleGrenadesChanged;
 
-        // 掉线/销毁：服务器保存快照供 M4 重连恢复（场景整体卸载时也会走到，无害）
-        if (IsServer && _serverInitialized && PlayerSnapshotStore.Instance != null)
+        // 掉线：服务器保存快照供 M4 重连恢复。
+        // 关停/切场景时 NetworkManager 已不在监听，此时采集会把"尸体状态"当快照写入（审查 S2），必须跳过
+        var nm = NetworkManager.Singleton;
+        if (IsServer && _serverInitialized && nm != null && nm.IsListening && PlayerSnapshotStore.Instance != null)
             PlayerSnapshotStore.Instance.Capture(BuildSnapshot());
     }
 
@@ -192,13 +195,13 @@ public class PlayerCombatNetwork : NetworkBehaviour
         SwitchWeaponServerRpc(index);
     }
 
-    /// <summary>上报补充备弹（弹药拾取）</summary>
-    public void RequestAddReserve(int amount)
+    /// <summary>上报补充备弹（弹药拾取）。数量由服务器按 WeaponData.ammoPickupAmount 决定，客户端不参与数值</summary>
+    public void RequestAddReserve()
     {
-        if (amount <= 0 || !IsSpawned) return;
-        if (IsServer) { ServerAddReserve(amount); return; }
+        if (!IsSpawned) return;
+        if (IsServer) { ServerAddReserve(); return; }
         if (!IsOwner) return;
-        AddReserveServerRpc(amount);
+        AddReserveServerRpc();
     }
 
     /// <summary>上报使用医疗包</summary>
@@ -210,13 +213,13 @@ public class PlayerCombatNetwork : NetworkBehaviour
         HealServerRpc();
     }
 
-    /// <summary>上报补充医疗包（医疗拾取）</summary>
-    public void RequestAddMedkit(int count)
+    /// <summary>上报补充医疗包（医疗拾取）。数量由服务器固定发放（1），防客户端自助补给</summary>
+    public void RequestAddMedkit()
     {
-        if (count <= 0 || !IsSpawned) return;
-        if (IsServer) { ServerAddMedkit(count); return; }
+        if (!IsSpawned) return;
+        if (IsServer) { ServerAddMedkit(); return; }
         if (!IsOwner) return;
-        AddMedkitServerRpc(count);
+        AddMedkitServerRpc();
     }
 
     /// <summary>上报投掷手雷（M2 只记账；手雷服务器物理属 M3）</summary>
@@ -228,13 +231,13 @@ public class PlayerCombatNetwork : NetworkBehaviour
         ThrowGrenadeServerRpc();
     }
 
-    /// <summary>上报补充手雷（手雷拾取）</summary>
-    public void RequestAddGrenades(int count)
+    /// <summary>上报补充手雷（手雷拾取）。数量由服务器固定发放（1）</summary>
+    public void RequestAddGrenades()
     {
-        if (count <= 0 || !IsSpawned) return;
-        if (IsServer) { ServerAddGrenades(count); return; }
+        if (!IsSpawned) return;
+        if (IsServer) { ServerAddGrenades(); return; }
         if (!IsOwner) return;
-        AddGrenadesServerRpc(count);
+        AddGrenadesServerRpc();
     }
 
     // ============================================================
@@ -254,19 +257,19 @@ public class PlayerCombatNetwork : NetworkBehaviour
     private void SwitchWeaponServerRpc(int index) => ServerSwitchWeapon(index);
 
     [ServerRpc]
-    private void AddReserveServerRpc(int amount) => ServerAddReserve(amount);
+    private void AddReserveServerRpc() => ServerAddReserve();
 
     [ServerRpc]
     private void HealServerRpc() => ServerHeal();
 
     [ServerRpc]
-    private void AddMedkitServerRpc(int count) => ServerAddMedkit(count);
+    private void AddMedkitServerRpc() => ServerAddMedkit();
 
     [ServerRpc]
     private void ThrowGrenadeServerRpc() => ServerThrowGrenade();
 
     [ServerRpc]
-    private void AddGrenadesServerRpc(int count) => ServerAddGrenades(count);
+    private void AddGrenadesServerRpc() => ServerAddGrenades();
 
     // ============================================================
     //  服务器权威逻辑
@@ -329,7 +332,7 @@ public class PlayerCombatNetwork : NetworkBehaviour
         if (!hasHit)
         {
             // 未命中：曳光打到射程尽头（全端表现）
-            ShotFxClientRpc(origin, origin + direction * data.maxRange, -direction, false, false, weaponName);
+            ShotFxRpc(origin, origin + direction * data.maxRange, -direction, false, false, weaponName);
             ShotResultClientRpc(false, false, false, toShooter);
             return;
         }
@@ -344,7 +347,7 @@ public class PlayerCombatNetwork : NetworkBehaviour
             bool killed = enemy.TakeDamage(damage, (int)shooterClientId);
             if (killed) _kills.Value++;
 
-            ShotFxClientRpc(origin, hit.point, hit.normal, true, true, weaponName);
+            ShotFxRpc(origin, hit.point, hit.normal, true, true, weaponName);
             ShotResultClientRpc(true, headshot, killed, toShooter);
             return;
         }
@@ -353,14 +356,18 @@ public class PlayerCombatNetwork : NetworkBehaviour
         var otherHealth = hit.collider.GetComponentInParent<PlayerHealth>();
         if (otherHealth != null && otherHealth != _playerHealth)
         {
+            bool wasAlive = otherHealth.CurrentHealth > 0f;
             otherHealth.TakeDamage(data.damage, origin);
-            ShotFxClientRpc(origin, hit.point, hit.normal, true, true, weaponName);
-            ShotResultClientRpc(true, false, false, toShooter);
+            // PvP 击杀归属（记分板口径）：击杀数记在开枪者头上
+            if (wasAlive && otherHealth.CurrentHealth <= 0f) _kills.Value++;
+
+            ShotFxRpc(origin, hit.point, hit.normal, true, true, weaponName);
+            ShotResultClientRpc(true, false, wasAlive && otherHealth.CurrentHealth <= 0f, toShooter);
             return;
         }
 
         // 命中场景表面：烟尘/弹痕
-        ShotFxClientRpc(origin, hit.point, hit.normal, true, false, weaponName);
+        ShotFxRpc(origin, hit.point, hit.normal, true, false, weaponName);
         ShotResultClientRpc(false, false, false, toShooter);
     }
 
@@ -408,18 +415,31 @@ public class PlayerCombatNetwork : NetworkBehaviour
         if (data == null) return;
         if (index == _weaponIndex.Value) return;
 
+        CancelReload();   // 切枪打断换弹（否则旧槽会在后台被补满，语义与操作不符）
         _weaponIndex.Value = index;
         _magazine.Value = _slotMagazine[index];
         _reserve.Value = _slotReserve[index];
     }
 
-    private void ServerAddReserve(int amount)
+    /// <summary>中断服务器换弹协程（切枪/死亡/Despawn）</summary>
+    private void CancelReload()
     {
-        if (!IsServer || !_serverInitialized) return;
+        if (_reloadRoutine == null) return;
+        StopCoroutine(_reloadRoutine);
+        _reloadRoutine = null;
+    }
+
+    /// <summary>
+    /// 服务器补备弹（拾取）。数量取服务器侧 WeaponData.ammoPickupAmount，客户端不传数值；
+    /// 另加 0.5s 拾取冷却，避免直接刷 RPC 连续顶满（完整"服务器拾取实体 + 先到先得"属 M3）
+    /// </summary>
+    private void ServerAddReserve()
+    {
+        if (!IsServer || !_serverInitialized || !PickupCooldownOk()) return;
         int idx = Mathf.Clamp(_weaponIndex.Value, 0, SlotCount - 1);
         var data = GetWeaponData(idx);
         if (data == null) return;
-        _slotReserve[idx] = Mathf.Min(_slotReserve[idx] + amount, data.reserveAmmoMax);
+        _slotReserve[idx] = Mathf.Min(_slotReserve[idx] + data.ammoPickupAmount, data.reserveAmmoMax);
         if (idx == _weaponIndex.Value)
             _reserve.Value = _slotReserve[idx];
     }
@@ -439,11 +459,20 @@ public class PlayerCombatNetwork : NetworkBehaviour
         _health.Value = Mathf.Min(max, _health.Value + healAmount);
     }
 
-    private void ServerAddMedkit(int count)
+    /// <summary>服务器补医疗包（拾取）：固定 1 枚 + 冷却，不看客户端传值</summary>
+    private void ServerAddMedkit()
     {
-        if (!IsServer || !_serverInitialized) return;
+        if (!IsServer || !_serverInitialized || !PickupCooldownOk()) return;
         int max = _playerHealth != null ? _playerHealth.maxMedkits : 5;
-        _medkits.Value = Mathf.Min(_medkits.Value + count, max);
+        _medkits.Value = Mathf.Min(_medkits.Value + 1, max);
+    }
+
+    /// <summary>拾取类请求的服务器冷却（同一玩家 0.5s 内只接受一次）</summary>
+    private bool PickupCooldownOk()
+    {
+        if (Time.time - _lastPickupTime < 0.5f) return false;
+        _lastPickupTime = Time.time;
+        return true;
     }
 
     /// <summary>服务器扣手雷：M2 只记账，投掷物本身仍是本地物理（M3 改服务器生成）</summary>
@@ -458,12 +487,12 @@ public class PlayerCombatNetwork : NetworkBehaviour
             _animatorNet.BroadcastTrigger(PlayerAnimId.Throw, OwnerClientId);
     }
 
-    /// <summary>服务器补手雷（拾取）：上限取 GrenadeThrower.maxGrenades</summary>
-    private void ServerAddGrenades(int count)
+    /// <summary>服务器补手雷（拾取）：固定 1 枚 + 冷却（M3 改服务器拾取仲裁后移除本路径）</summary>
+    private void ServerAddGrenades()
     {
-        if (!IsServer || !_serverInitialized) return;
+        if (!IsServer || !_serverInitialized || !PickupCooldownOk()) return;
         int max = _thrower != null ? _thrower.maxGrenades : 3;
-        _grenades.Value = Mathf.Min(_grenades.Value + count, max);
+        _grenades.Value = Mathf.Min(_grenades.Value + 1, max);
     }
 
     /// <summary>服务器权威扣血入口（PlayerHealth 在服务器侧调用）：更新 NetworkVariable 并广播表现</summary>
@@ -475,14 +504,15 @@ public class PlayerCombatNetwork : NetworkBehaviour
         float next = Mathf.Max(0f, _health.Value - amount);
         _health.Value = next;
 
-        // 受击表现（受击动画全端；指示器/音效只有本人）
-        HitClientRpc(sourcePos);
+        // 受击表现（受击动画全端；指示器/音效/红屏只有本人）
+        HitRpc(sourcePos, amount);
 
+        // 死亡：只走 _dead 复制（各端 OnValueChanged → ApplyNetworkDeath 播动画）。
+        // 不要再额外广播 Death 触发器——状态与事件两条通道会双触发死亡动画（M2 审查 S1）
         if (next <= 0f)
         {
+            CancelReload();
             _dead.Value = true;
-            if (_animatorNet != null)
-                _animatorNet.BroadcastTrigger(PlayerAnimId.Death, ulong.MaxValue);
         }
     }
 
@@ -490,9 +520,13 @@ public class PlayerCombatNetwork : NetworkBehaviour
     //  客户端表现 / 回执
     // ============================================================
 
-    /// <summary>射击表现广播：曳光 + 命中表面特效 + 他人枪声（命中判定已在服务器完成）</summary>
-    [ClientRpc]
-    private void ShotFxClientRpc(Vector3 origin, Vector3 hitPoint, Vector3 hitNormal,
+    /// <summary>
+    /// 射击表现广播：曳光 + 命中表面特效 + 他人枪声（命中判定已在服务器完成）。
+    /// 注意必须用 ClientsAndHost：默认的 [ClientRpc] 是 SendTo.NotServer，
+    /// 在 Host 模式下本地根本不执行——单机（D16 即 Host）会因此丢失全部弹着/受击表现（M2 审查 B1）
+    /// </summary>
+    [Rpc(SendTo.ClientsAndHost)]
+    private void ShotFxRpc(Vector3 origin, Vector3 hitPoint, Vector3 hitNormal,
         bool hitSomething, bool enemySurface, FixedString64Bytes weaponName)
     {
         GameEvents.RaiseBulletTrail(origin, hitPoint);
@@ -513,14 +547,19 @@ public class PlayerCombatNetwork : NetworkBehaviour
             GameEvents.RaiseHeadshotKilled();
     }
 
-    /// <summary>受击广播：全端播受击动画；本人额外显示受击方向与音效</summary>
-    [ClientRpc]
-    private void HitClientRpc(Vector3 sourcePos)
+    /// <summary>
+    /// 受击广播：全端播受击动画；本人额外显示受击方向与音效。
+    /// 同样必须是 ClientsAndHost（见 ShotFxRpc 说明）——否则单机/主机玩家中弹毫无反馈。
+    /// </summary>
+    [Rpc(SendTo.ClientsAndHost)]
+    private void HitRpc(Vector3 sourcePos, float damage)
     {
         if (_animatorNet != null)
             _animatorNet.PlayTriggerLocal(PlayerAnimId.Hit);
 
         if (!IsOwner) return;
+        // 实例事件：HUD 红屏闪光（UIManager 订阅 PlayerHealth.OnDamaged）
+        if (_playerHealth != null) _playerHealth.NotifyNetworkDamaged(damage);
         GameEvents.RaisePlayerDamagedFrom(sourcePos);
         GameEvents.RaisePlayerDamaged();
         GameplayEvents.RaisePlayerDamagedFrom(_identity != null ? _identity.PlayerId : -1, sourcePos);

@@ -1764,7 +1764,7 @@ Play 验证时发现进入 Play 约 1 分钟后 `GameManager.State` 已是 `Game
 | 模块 | 实现 |
 |------|------|
 | 战斗权威（新组件） | `PlayerCombatNetwork`（NetworkBehaviour，挂玩家预制体根）：服务器是唯一写入方——血量/死亡/弹匣/备弹/武器槽/手雷/医疗包/击杀数共 8 个 NetworkVariable，写权限全部 `Server` |
-| 射击链路 | 客户端 `ShootServerRpc(origin, direction)` → 服务器校验（存活/弹药/射速/起点离心 ≤6m）→ 扣弹 → 服务器射线结算 → `ShotFxClientRpc`（全端曳光+表面特效+他人枪声）+ `ShotResultClientRpc`（仅开枪者：HitMarker/爆头） |
+| 射击链路 | 客户端 `ShootServerRpc(origin, direction)` → 服务器校验（存活/弹药/射速/起点离心 ≤6m）→ 扣弹 → 服务器射线结算 → `ShotFxRpc`（`SendTo.ClientsAndHost`：全端曳光+表面特效+他人枪声）+ `ShotResultClientRpc`（仅开枪者：HitMarker/爆头） |
 | 客户端预测分层（§4.2） | 枪口焰/后坐/开火动画/本人枪声本地立即播；命中判定、伤害、死亡只信服务器回执（防假命中） |
 | 伤害入口收敛 | `PlayerHealth.TakeDamage` 在联机下只允许服务器结算（客户端调用直接丢弃），服务器写 `_health` NetworkVariable → 各端 `ApplyNetworkHealth` 刷 HUD |
 | 换弹 | 客户端 `ReloadServerRpc` → 服务器协程计时 → 一次性补弹并回写两个 NetworkVariable；客户端只锁射 + 等动画 RPC |
@@ -1781,7 +1781,7 @@ Play 验证时发现进入 Play 约 1 分钟后 `GameManager.State` 已是 `Game
 
 | 文件 | 职责 |
 |------|------|
-| `Scripts/Net/PlayerCombatNetwork.cs` | 战斗同步核心：8 个 NetworkVariable + 7 个 ServerRpc + 4 个 ClientRpc + 服务器结算/换弹/切枪/治疗/手雷记账 + 快照采集 |
+| `Scripts/Net/PlayerCombatNetwork.cs` | 战斗同步核心：8 个 NetworkVariable + 8 个 ServerRpc + 1 个定向 ClientRpc（命中回执）+ 2 个 `SendTo.ClientsAndHost` 广播 Rpc（射击表现/受击）+ 服务器结算/换弹/切枪/治疗/手雷记账 + 快照采集 |
 | `Scripts/Net/PlayerSnapshot.cs` | 快照数据结构（含单行摘要 ToString，日志/探针用） |
 | `Scripts/Net/PlayerSnapshotStore.cs` | 快照仓库（NetworkManager 常驻物体，非 static，会话结束随物体销毁） |
 | （修改）`Prefabs/Player_Network.prefab` | 根物体追加 `PlayerCombatNetwork` 组件（NGO 要求 NetworkBehaviour 集合全端一致，必须进预制体本体） |
@@ -1836,6 +1836,31 @@ Play 验证时发现进入 Play 约 1 分钟后 `GameManager.State` 已是 `Game
 - **远程玩家换弹"结束"音效**只在主机侧播放（动画 RPC 只承载开始，结束由服务器协程触发）
 - **断线重连只到"快照结构 + 掉线自动采集"**：恢复流程（按快照重建玩家）属 M4；且当前 PlayerId=ClientId，重连会拿到新 id，M4 需引入稳定身份键
 - **主机掉线 = 会话终结**（Listen Server 固有限制，NGO 无主机迁移）
+
+### M2 审查修复（explore 子代理，2026-11-15 凌晨）
+
+初版提交 `2a8d6cb` 后独立审查，结论「不通过」，2 个阻塞项已修复并复验（修复提交见下条）：
+
+| 编号 | 问题 | 修法 |
+|------|------|------|
+| **B1（功能性回归）** | `[ClientRpc]` 默认目标是 `SendTo.NotServer`，**在 Host 模式下本地根本不执行**。D16 单机=Host → 单机玩家开枪没有弹痕/烟尘/血特效，中弹没有受击动画/音效/红屏/方向指示器；联机主机也看不到队友的曳光与枪声 | `ShotFxClientRpc`/`HitClientRpc` 改 `[Rpc(SendTo.ClientsAndHost)]`（改名 `ShotFxRpc`/`HitRpc`）。复验：主机开一枪 → `OnBulletTrail`/`OnSurfaceHit` 各 1 次；主机中弹 → `OnDamaged`（红屏）1 次 |
+| **B2（作弊面）** | 补给类 ServerRpc 直接采信客户端传入的 `amount`，等于"随时一键满弹满雷" | 4 个补给入口全部去掉数量参数：服务器按 `WeaponData.ammoPickupAmount` / 固定 1（医疗包、手雷）发放，并加 0.5s 拾取冷却。复验：连投 3 枚手雷（3→0）后同一帧连发两次补给 → 只到 1（冷却生效） |
+
+同批采纳的改进：① **死亡动画双通道去重**（状态 NV + Death RPC 会双触发）——删掉 Death 触发器广播，统一走 `_dead` 复制；② `PlayerHealth.Heal` 在联机下直接禁用（本地直改血会被复制值覆盖）；③ PvP 击杀归属补全（击杀记在开枪者 `_kills`，复验 kills=1）；④ 受击红屏事件补回（`HitRpc` → `NotifyNetworkDamaged`）；⑤ 切枪/死亡时取消服务器换弹协程；⑥ 关停时不再采集"尸体快照"（`NetworkManager.IsListening` 门控）+ 仓库销毁清空；⑦ 受击指示器在本地玩家未就绪时直接返回（不再为队友受击误报）；⑧ 预制体补登记 `m_AddedComponents`（手写组件的序列化契约，避免重存/重导入丢组件或改顺序）。
+
+**坑 96：`[ClientRpc]` 默认 `SendTo.NotServer`——Host 不执行。** NGO 1.x 的 `ClientRpcAttribute` 构造函数就是 `base(SendTo.NotServer)`，"发给所有客户端"在 Host 模式下**不含自己**。表现层广播必须显式用 `[Rpc(SendTo.ClientsAndHost)]`，或用 `ClientRpcParams.Send.TargetClientIds` 显式包含 `ServerClientId`。这条坑在单机=Host（D16）下会直接表现为"单机没有命中特效/没有受击反馈"，且**不会报任何错**。
+
+### 复验记录（修复后）
+
+| 检查点 | 结果 |
+|--------|------|
+| 编译 | 0 错 0 警 ✅ |
+| 构建 | 223.65 MB，0 error（11 warning 均为 liltoon/Burst 既有项）✅ |
+| 单机（Host）开火表现 | `OnBulletTrail`=1、`OnSurfaceHit`=1（修复前为 0）✅ |
+| 单机（Host）受击表现 | `OnPlayerDamagedFrom`=1、`OnDamaged`（红屏）=1、hp 100→90 ✅ |
+| 补给防刷 | 连投 3 雷（3→0）→ 同帧两次补给请求 → 手雷=1（冷却拦下第二次）✅ |
+| 客户端→服务器伤害 | 客户端自动射击把主机打到 hp=0/dead=true；客户端 kills=1（PvP 归属）✅ |
+| 双向状态一致 | 血量/弹药/槽位/手雷/死亡两端读数一致 ✅ |
 
 ---
 

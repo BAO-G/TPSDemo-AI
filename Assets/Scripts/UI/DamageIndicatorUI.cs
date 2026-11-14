@@ -53,7 +53,8 @@ public class DamageIndicatorUI : MonoBehaviour
     {
         if (sourcePos == Vector3.zero) return;   // 来源未知不显示
         var local = PlayerRegistry.Instance != null ? PlayerRegistry.Instance.LocalPlayer : null;
-        if (local != null && local.PlayerId != playerId) return;   // 不是本地玩家受击
+        if (local == null) return;               // 本地玩家未就绪时不显示（避免为队友受击误报）
+        if (local.PlayerId != playerId) return;   // 不是本地玩家受击
         var cam = Camera.main;
         if (cam == null) return;
 

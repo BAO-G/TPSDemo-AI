@@ -94,12 +94,12 @@ public class GrenadeThrower : MonoBehaviour
         _throwRoutine = StartCoroutine(ThrowRoutine());
     }
 
-    /// <summary>增加手雷（拾取物/阶段5 用），广播数量变化</summary>
+    /// <summary>增加手雷（拾取物/阶段5 用），广播数量变化（联机时数量由服务器固定发放）</summary>
     public void AddGrenades(int count)
     {
         if (IsNetworked)
         {
-            _combat.RequestAddGrenades(count);
+            _combat.RequestAddGrenades();
             return;
         }
         _localGrenades = Mathf.Min(_localGrenades + count, maxGrenades);

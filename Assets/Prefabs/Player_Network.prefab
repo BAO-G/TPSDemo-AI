@@ -457,6 +457,10 @@ PrefabInstance:
         type: 3}
       insertIndex: -1
       addedObject: {fileID: 7253404903708734829}
+    - targetCorrespondingSourceObject: {fileID: 8302728729188045123, guid: 0dd7c5eab266670458ff98d112733dc7,
+        type: 3}
+      insertIndex: -1
+      addedObject: {fileID: 4820115973765840712}
   m_SourcePrefab: {fileID: 100100000, guid: 0dd7c5eab266670458ff98d112733dc7, type: 3}
 --- !u!1 &606070666817357444 stripped
 GameObject:

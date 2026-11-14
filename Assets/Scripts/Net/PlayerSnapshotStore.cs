@@ -32,6 +32,7 @@ public class PlayerSnapshotStore : MonoBehaviour
 
     private void OnDestroy()
     {
+        _snapshots.Clear();   // 会话结束即丢弃（不做跨会话持久化：主机掉线=会话终结）
         if (Instance == this)
             Instance = null;
     }
