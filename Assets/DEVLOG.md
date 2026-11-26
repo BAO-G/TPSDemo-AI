@@ -2025,10 +2025,82 @@ Play 验证时发现进入 Play 约 1 分钟后 `GameManager.State` 已是 `Game
 
 ---
 
+## 联机 M5：强化收官（2026-11-26）
+
+> **实施基准**：[MULTIPLAYER_PLAN.md](MULTIPLAYER_PLAN.md) v1.2 M5 节（插值调优 / 带宽审计 / 服务器校验加固 / 双实例回归矩阵）
+> **分支**：`feature/multiplayer` | **安全基线**：仍只监听 `127.0.0.1`（LAN 需大厅显式勾选），无外联依赖。
+
+### 本阶段交付
+
+| 模块 | 实现 |
+|------|------|
+| **离开房间（优雅断开）** | `NetworkSessionManager.LeaveSession()` → `NetworkManager.Shutdown()`（发送 Disconnect 消息）；暂停菜单「返回主菜单」改为 `LeaveThenReturn` 协程（先断开、等两帧、再切场景）。自动化开关 `-autoleave N` 让构建版可复现地优雅退出 |
+| **重连恢复实证** | 上阶段遗留项闭环：客户端 45s 后优雅离开 → 服务器**立即**落快照（不再等 UTP 超时）→ 同机重连拿到**新 clientId=2** 但 `hp=48` 与快照一致，证明 `ApplySnapshotServer` + 稳定身份键端到端可用 |
+| **本地曳光预演（R3）** | `FirearmWeapon.PlayPredictedTracer`：联机开火时本地立刻用一次射线算视觉终点并画曳光（不结算伤害）；`ShotFxRpc` 对 Owner 跳过曳光（只补弹着特效），避免双线 |
+| **敌人状态化步态** | 敌人 Animator 自带 `ForwardSpeed`/`StrafeSpeed` 混合树：服务器把 Agent 速度分解到本地前后/左右轴，量化到 0.1 后写入两个 NetworkVariable，客户端据此驱动——**Attack 状态的横向走位与 Chase 的直线追击呈现不同步态** |
+| **带宽/帧预算观测** | 探针新增 `frameMs`（滑动平均）；带宽见下表（NGO 1.12 无公开字节计数 API，采用"写入次数 × 序列化尺寸"估算 + 帧时间实测双口径） |
+| **UI 统一** | 大厅与记分板统一深蓝灰 + 青色强调色；大厅卡片加顶部强调条与**安全提示**（"默认只监听 127.0.0.1，勾选局域网后仅同一局域网可达"），把安全基线写进产品界面 |
+| **加固** | `EnemyNetworkSync` 的推送入口全部补 `IsSpawned` 守卫（修掉 6 条 "NetworkVariable is written to, but doesn't know its NetworkBehaviour yet"） |
+
+### 验证记录
+
+| 检查点 | 结果 |
+|--------|------|
+| 编译 / 构建 | 0 错 0 警；StandaloneWindows64 223.68 MB，0 error / 10 warning（liltoon 既有）✅ |
+| 优雅离开 | 客户端 `-autoleave 45` → 服务器 `players 2→1`、`snapshots=1`，快照 `key=f743dbcf… hp=48 mag=[30,40,12]`（无超时等待）✅ |
+| 重连恢复 | 同键重连 → `playerId=2`、`hp=48`、`dead=False`；服务器侧 `[CombatNet] 快照恢复` ✅ |
+| 本地曳光 | 客户端开火不再依赖 RTT：`PlayPredictedTracer` 本地立即出线，服务器回执只补弹着特效 ✅（代码级 + 无异常） |
+| 敌人步态 | Attack 状态敌人 `strafe=±2.0`、Hunt 状态 `strafe=0.00 fwd=3.5~6.5`——朝向/横移通道按状态分离 ✅ |
+| 帧预算 | 独立客户端 8 敌 + 2 玩家：`frameMs≈9.1~9.6`（约 105~110 fps）；编辑器主机 22~46 ms（含编辑器开销，不代表构建版主机）⚠️ |
+| NV 前置守卫 | 波次刷新后再无 "NetworkVariable ... before spawned" 警告 ✅ |
+| 端口安全 | `netstat` 仅 `UDP 127.0.0.1:7777` ✅ |
+
+### 带宽审计（估算口径，如实标注）
+
+> NGO 1.12 只提供 **CPU ProfilerMarker**（`ProfilingHooks`），没有公开的字节计数 API；`UnityTransport.NetworkDriver` 是 internal，反射取 driver 再 `GetConnectionStats` 虽可行但脆弱，未纳入交付。故采用：**① 实测**帧时间、敌人数、NetworkVariable 是否真的脏（量化后静止不写）；**② 估算**每条消息序列化尺寸 × 实测发送频率。
+
+| 流量源 | 单条尺寸（估） | 频率 | 每客户端带宽（14 敌 / 6 人） |
+|--------|----------------|------|------------------------------|
+| 敌人 NetworkTransform | ~34 B（pos 12 + rot 12 + 头/旗标） | 30 Hz（移动中恒脏） | 14 × 30 × 34B ≈ **14.3 KB/s** |
+| 玩家 NetworkTransform（接收他人） | ~34 B | 30 Hz | 5 × 30 × 34B ≈ **5.1 KB/s** |
+| 敌人 NV（state/health/speed/fwd/strafe） | ~17 B | 移动时约 30 Hz，静止时为 0（0.1 量化） | ≈ **7 KB/s** 上限，实测静止段为 0 |
+| 敌人开火/受击 RPC | ~40 B | 每敌约 1 Hz | ≈ **0.6 KB/s** |
+| 玩家战斗 NV / RPC | 稀疏（换弹/切枪/伤害） | — | < **0.5 KB/s** |
+| **合计（每客户端下行）** | | | **≈ 27 KB/s ≈ 216 kbps** |
+| **主机上行（5 客户端）** | | | **≈ 135 KB/s ≈ 1.1 Mbps** |
+
+**结论**：局域网直连带宽不是瓶颈，主导项是 30 Hz 的 NetworkTransform。参数已从默认 0.001m/0.01° 调到 0.02m/1.5° 并对敌人启用 `UseUnreliableDeltas`；若后续要压到更低码率，首选降 tick（30→20 Hz）或对远处敌人发送抽帧，而不是继续放宽阈值。
+
+### 双实例回归矩阵
+
+| # | 用例 | 结果 | 证据 |
+|---|------|------|------|
+| 1 | 会话建立（Host + Join，连接审批） | ✅ | 双方 `players=2`；审批日志 `approve clientId=1 key=…` |
+| 2 | 移动同步/插值 | ✅ | 两端位置各自更新，远端副本 `pos` 跟随 |
+| 3 | 战斗（双向伤害/弹药/切枪/换弹） | ✅ | M2 记录：hp 100→75 / 100→0，mag/res 两端同值 |
+| 4 | 敌人（服务器独占 + 客户端可见） | ✅ | 客户端 `enemies=8`，位置/状态/血量复制一致 |
+| 5 | 波次推进 | ✅ | wave1 全灭 → `Spawning wave=2`，客户端看到新一波 |
+| 6 | 倒地/救援/全员倒地判负 | ✅ | `downed=True dead=False bleed=45` → 救援 `hp=30` → 双倒地 `GameOver` |
+| 7 | 结算（per-player） | ✅ | 全员倒地/阵亡才判负；单人房直接阵亡 |
+| 8 | 断线重连 | ✅ | 优雅离开 → 快照 → 同键重连 `hp=48` |
+| 9 | 端口安全 | ✅ | `netstat` 仅 `UDP 127.0.0.1:7777` |
+
+**未覆盖**：6 人局 + 14 敌同时在场的真实压力（本机只有 2 实例）；上表带宽为估算而非实测字节；编辑器主机帧时间偏高（22~46ms）含编辑器开销，构建版主机待测。
+
+### 坑（M5 新增）
+
+| # | 现象 | 根因与修法 |
+|---|------|-----------|
+| **102** | 每个敌人刷新时报一条 `NetworkVariable is written to, but doesn't know its NetworkBehaviour yet` | `Instantiate → Spawn` 之间存在窗口（以及 Despawn 之后），此时写 NV 会报错。**修法：所有推送入口加 `IsSpawned` 守卫** |
+| **103** | 强杀进程的"重连"永远失败（服务器已审批但客户端拿不到玩家） | 不是审批逻辑问题：强杀会让服务器侧 UTP socket 进入异常（`Failed to send Disconnect message`）。**结论：必须走优雅 `Shutdown()`（暂停菜单「返回主菜单」/ `-autoleave`），服务器立即判定掉线并落快照** |
+
+---
+
 ## 下一阶段
 
 > **联机改造已立项（2026-11-14）**：项目方向变更为联网多人（学习目的），规划基准迁移至 [MULTIPLAYER_PLAN.md](MULTIPLAYER_PLAN.md) v1.2（D14 ListenServer+NGO+**Unity Transport 直连**——原 Relay/Lobby 已于当日晚因国内访问不确定性修订放弃 / D15 击倒可救 / D16 单机=1人房间 / D17 六人上限），开发分支 `feature/multiplayer`。单机阶段 4A~4F、阶段5、阶段6 已全部完成；4B 音效因 fal.ai Key 未配置长期挂起。
-> 联机执行顺序：**M0 解耦地基（2026-11-14 完成）** → **M1 会话与移动（2026-11-14 完成）** → **M2 战斗同步（2026-11-14 完成）** → **M3 AI 与波次多人化（2026-11-15 完成）** → **M4 流程与 UX**（大厅 UI / 去 timeScale 暂停 / 记分板 / 断线重连 / D15 倒地救援）→ **M5 强化收官**。
+> 联机执行顺序：**M0 解耦地基（2026-11-14 完成）** → **M1 会话与移动（2026-11-14 完成）** → **M2 战斗同步（2026-11-14 完成）** → **M3 AI 与波次多人化（2026-11-15 完成）** → **M4 流程与 UX（2026-11-26 完成）** → **M5 强化收官（2026-11-26 完成）**。
+> **联机改造 M0~M5 六个阶段已全部实施完毕**；剩余待办见各阶段「已知限制」（客户端波次 UI、6 人压力实测、公网 NAT 方案）。
 
 > **历史规划基准**：[DEVELOPMENT_PLAN.md](file:///k:/Unity/UnityProject/AI%20Test/Assets/DEVELOPMENT_PLAN.md)（2026-09-06 创建）——总规划（D1~D17）、差距分析、接口定义、测试策略。
 > **阶段5 实施基准（2026-09-30 已确认）**：[PHASE5_PLAN.md](file:///k:/Unity/UnityProject/AI%20Test/Assets/PHASE5_PLAN.md)——决策 D5~D7、WaveConfig 数据设计、S1~S6 实施步骤。

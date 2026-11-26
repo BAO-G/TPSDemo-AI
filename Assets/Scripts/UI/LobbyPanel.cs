@@ -45,14 +45,23 @@ public class LobbyPanel : MonoBehaviour
         _group = GetComponent<CanvasGroup>();
 
         // 半透明背景（挡住主菜单点击）
-        var bg = NewImage(transform, "Bg", new Color(0.05f, 0.07f, 0.09f, 0.92f));
+        var bg = NewImage(transform, "Bg", new Color(0.043f, 0.055f, 0.071f, 0.94f));
         Stretch(bg.rectTransform);
 
-        var panel = NewImage(transform, "Card", new Color(0.11f, 0.14f, 0.17f, 1f));
+        var panel = NewImage(transform, "Card", new Color(0.094f, 0.118f, 0.145f, 1f));
         panel.rectTransform.anchorMin = new Vector2(0.5f, 0.5f);
         panel.rectTransform.anchorMax = new Vector2(0.5f, 0.5f);
         panel.rectTransform.pivot = new Vector2(0.5f, 0.5f);
         panel.rectTransform.sizeDelta = new Vector2(560f, 420f);
+
+        var accent = NewImage(panel.transform, "Accent", new Color(0.35f, 0.75f, 1f, 1f));
+        accent.rectTransform.anchorMin = new Vector2(0f, 1f);
+        accent.rectTransform.anchorMax = new Vector2(1f, 1f);
+        accent.rectTransform.pivot = new Vector2(0.5f, 1f);
+        accent.rectTransform.offsetMin = new Vector2(0f, -4f);
+        accent.rectTransform.offsetMax = new Vector2(0f, 0f);
+        accent.rectTransform.anchoredPosition = Vector2.zero;
+        accent.rectTransform.sizeDelta = new Vector2(0f, 4f);
 
         var title = NewText(panel.transform, "Title", "多人联机", 30, TextAnchor.MiddleCenter);
         Anchor(title.rectTransform, new Vector2(0.5f, 1f), new Vector2(0f, -50f), new Vector2(460f, 44f));
@@ -90,6 +99,11 @@ public class LobbyPanel : MonoBehaviour
         var backBtn = NewButton(panel.transform, "BackBtn", "返回");
         Anchor(backBtn.GetComponent<RectTransform>(), new Vector2(0f, 0f), new Vector2(60f, 30f), new Vector2(120f, 40f));
         backBtn.onClick.AddListener(Hide);
+
+        var footer = NewText(panel.transform, "Footer",
+            "安全基线：默认只监听 127.0.0.1（同机测试）；勾选局域网后监听 0.0.0.0，仅同一局域网可达。", 14, TextAnchor.MiddleCenter);
+        footer.color = new Color(0.55f, 0.62f, 0.68f);
+        Anchor(footer.rectTransform, new Vector2(0.5f, 0f), new Vector2(0f, 6f), new Vector2(520f, 20f));
 
         _status = NewText(panel.transform, "Status", "", 16, TextAnchor.MiddleCenter);
         _status.color = new Color(1f, 0.85f, 0.4f);

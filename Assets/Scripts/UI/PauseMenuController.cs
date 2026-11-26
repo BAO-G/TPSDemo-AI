@@ -189,7 +189,20 @@ public class PauseMenuController : MonoBehaviour
 
     private void ReturnToMainMenu()
     {
-        // timeScale/鼠标/场景加载全部由 GameManager 处理
+        // M5：先优雅断开（发 Disconnect 消息，服务器立即判定掉线并落快照），再切场景。
+        // 直接切场景/强杀进程会让服务器只能等 UTP 超时，且可能留下 socket 异常（M4 重连实证失败原因）。
+        StartCoroutine(LeaveThenReturn());
+    }
+
+    private System.Collections.IEnumerator LeaveThenReturn()
+    {
+        if (NetworkSessionManager.Instance != null)
+            NetworkSessionManager.Instance.LeaveSession();
+
+        // 等两帧让 Disconnect 消息真正发出去（用非缩放时间，暂停中也能走完）
+        yield return null;
+        yield return null;
+
         if (GameManager.Instance != null)
             GameManager.Instance.ReturnToMenu();
     }

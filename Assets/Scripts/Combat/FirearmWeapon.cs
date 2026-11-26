@@ -99,6 +99,10 @@ public class FirearmWeapon : MonoBehaviour
             // 联机 M2（§4.2 方案 A）：客户端只上报 origin+direction，命中判定/伤害/扣弹全部由服务器做。
             // 本地不结算伤害——否则会出现"客户端自己打死了敌人"的假命中（假命中回执只在服务器回执后显示）
             _combat.RequestShot(origin.position, direction);
+
+            // 联机 M5（§4.2 本地预演）：本地立刻画一条**纯表现**曳光（射线只用来算视觉终点，不结算伤害）。
+            // 服务器回执到达后只补"弹着特效"，不再给开枪者重画曳光（避免双线）——见 ShotFxRpc。
+            PlayPredictedTracer(origin.position, direction);
         }
         else
         {
@@ -127,6 +131,26 @@ public class FirearmWeapon : MonoBehaviour
     }
 
     /// <summary>命中处理（4C）：区分头/身体部位伤害；命中敌人广播 HitMarker，爆头击杀广播 HEADSHOT</summary>
+    /// <summary>
+    /// 本地预演曳光（联机 M5，§4.2）：只算视觉终点、不产生任何伤害与命中反馈。
+    /// 敌人位置在客户端是插值副本，落点可能与服务器有厘米级偏差——曳光这种瞬时可接受（R3 已评估）。
+    /// </summary>
+    private void PlayPredictedTracer(Vector3 muzzle, Vector3 direction)
+    {
+        float maxRange = weaponData != null ? weaponData.maxRange : 200f;
+        Vector3 end = muzzle + direction * maxRange;
+        // 跳过自身碰撞体：从枪口出发可能先打到自己的手臂/武器
+        var hits = Physics.RaycastAll(muzzle, direction, maxRange);
+        float nearest = float.MaxValue;
+        for (int i = 0; i < hits.Length; i++)
+        {
+            if (hits[i].collider == null) continue;
+            if (hits[i].collider.transform.IsChildOf(transform.root)) continue;
+            if (hits[i].distance < nearest) { nearest = hits[i].distance; end = hits[i].point; }
+        }
+        GameEvents.RaiseBulletTrail(muzzle, end);
+    }
+
     private void ApplyHit(RaycastHit hit)
     {
         var part = hit.collider.GetComponentInParent<EnemyPart>();

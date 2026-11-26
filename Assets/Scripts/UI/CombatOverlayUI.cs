@@ -76,7 +76,7 @@ public class CombatOverlayUI : MonoBehaviour
         _reviveHint.gameObject.SetActive(false);
 
         // ===== 记分板 =====
-        var score = NewPanel(canvasGo.transform, "Scoreboard", new Color(0.05f, 0.07f, 0.1f, 0.92f));
+        var score = NewPanel(canvasGo.transform, "Scoreboard", new Color(0.043f, 0.055f, 0.071f, 0.93f));
         score.rectTransform.anchorMin = new Vector2(0.5f, 0.5f);
         score.rectTransform.anchorMax = new Vector2(0.5f, 0.5f);
         score.rectTransform.pivot = new Vector2(0.5f, 0.5f);
@@ -88,7 +88,7 @@ public class CombatOverlayUI : MonoBehaviour
 
         var header = NewText(score.transform, "Header", "玩家            血量    状态      击杀", 20, TextAnchor.MiddleLeft);
         Anchor(header.rectTransform, new Vector2(0f, 1f), new Vector2(48f, -84f), new Vector2(660f, 28f));
-        header.color = new Color(0.7f, 0.78f, 0.85f);
+        header.color = new Color(0.35f, 0.75f, 1f);   // 与大堂/主 HUD 同一强调色
 
         var content = new GameObject("Content", typeof(RectTransform));
         content.transform.SetParent(score.transform, false);

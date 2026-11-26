@@ -779,7 +779,11 @@ public class PlayerCombatNetwork : NetworkBehaviour
     private void ShotFxRpc(Vector3 origin, Vector3 hitPoint, Vector3 hitNormal,
         bool hitSomething, bool enemySurface, FixedString64Bytes weaponName)
     {
-        GameEvents.RaiseBulletTrail(origin, hitPoint);
+        // 开枪者本人已在本地画过预演曳光（FirearmWeapon.PlayPredictedTracer）——不重画，避免双线；
+        // 弹着特效仍然要播（那是服务器权威落点，本地预演可能偏几厘米）
+        if (!IsOwner)
+            GameEvents.RaiseBulletTrail(origin, hitPoint);
+
         if (hitSomething)
             GameEvents.RaiseSurfaceHit(hitPoint, hitNormal, enemySurface);
         // 他人的枪声（本人已在开火时本地播过，避免重音）

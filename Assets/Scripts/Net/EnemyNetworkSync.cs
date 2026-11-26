@@ -23,6 +23,12 @@ public class EnemyNetworkSync : NetworkBehaviour
         new NetworkVariable<float>(1f, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Server);
     private readonly NetworkVariable<float> _speed =
         new NetworkVariable<float>(0f, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Server);
+    // M5：按朝向/横移分解速度，驱动敌人 Animator 已有的 ForwardSpeed / StrafeSpeed 混合树——
+    // 这样"围着玩家走位"（Attack 状态）与"直线追击"（Chase）在客户端表现出不同的步态，而不是只有速度大小
+    private readonly NetworkVariable<float> _forwardSpeed =
+        new NetworkVariable<float>(0f, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Server);
+    private readonly NetworkVariable<float> _strafeSpeed =
+        new NetworkVariable<float>(0f, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Server);
     private readonly NetworkVariable<bool> _dead =
         new NetworkVariable<bool>(false, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Server);
 
@@ -100,12 +106,23 @@ public class EnemyNetworkSync : NetworkBehaviour
                 _dead.Value = _enemy.IsDead;
             }
             if (_agent != null)
-                _speed.Value = _agent.enabled ? _agent.velocity.magnitude : 0f;
+            {
+                Vector3 velocity = _agent.enabled ? _agent.velocity : Vector3.zero;
+                _speed.Value = velocity.magnitude;
+                // 量化到 0.1：站立/微动时不产生多余的 NetworkVariable 脏标记（带宽审计 M5）
+                Vector3 local = transform.InverseTransformDirection(velocity);
+                float forward = Mathf.Round(local.z * 10f) / 10f;
+                float strafe = Mathf.Round(local.x * 10f) / 10f;
+                if (!Mathf.Approximately(_forwardSpeed.Value, forward)) _forwardSpeed.Value = forward;
+                if (!Mathf.Approximately(_strafeSpeed.Value, strafe)) _strafeSpeed.Value = strafe;
+            }
         }
         else if (_animator != null)
         {
             // 远程副本：用复制速度驱动 Blend Tree（EnemyBase.LateUpdate 在客户端被禁用）
             _animator.SetFloat("Speed", _speed.Value);
+            _animator.SetFloat("ForwardSpeed", _forwardSpeed.Value);
+            _animator.SetFloat("StrafeSpeed", _strafeSpeed.Value);
             _animator.SetBool("Grounded", true);
         }
     }
@@ -117,32 +134,34 @@ public class EnemyNetworkSync : NetworkBehaviour
     /// <summary>服务器：把当前血量比例推给客户端（血条用）</summary>
     public void PushHealth()
     {
-        if (!IsServer || _enemy == null) return;
+        // IsSpawned 守卫：Instantiate 到 Spawn 之间、以及 Despawn 之后写 NetworkVariable 会报
+        // "doesn't know its NetworkBehaviour yet"（M5 实测出现，6 个敌人各一条）
+        if (!IsServer || !IsSpawned || _enemy == null) return;
         _healthRatio.Value = _enemy.HealthRatio;
     }
 
     public void BroadcastFire(Vector3 muzzle, Vector3 hitPoint)
     {
-        if (!IsServer) return;
+        if (!IsServer || !IsSpawned) return;
         FireRpc(muzzle, hitPoint);
     }
 
     public void BroadcastHit()
     {
-        if (!IsServer) return;
+        if (!IsServer || !IsSpawned) return;
         HitRpc();
     }
 
     public void BroadcastDeath()
     {
-        if (!IsServer) return;
+        if (!IsServer || !IsSpawned) return;
         DeathRpc();
     }
 
     /// <summary>服务器：尸体保留结束后 Despawn（客户端副本一并销毁）</summary>
     public void ScheduleDespawn(float delay)
     {
-        if (!IsServer) return;
+        if (!IsServer || !IsSpawned) return;
         StartCoroutine(DespawnAfter(delay));
     }
 

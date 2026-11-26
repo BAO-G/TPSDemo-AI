@@ -41,6 +41,8 @@ public class NetworkSessionManager : MonoBehaviour
     private bool _probe;   // -probe：每 2 秒输出玩家位置/战斗状态探针日志（自动化测试用）
     private bool _autoShoot;   // -autoshoot：本地玩家每秒朝最近的另一名玩家开一枪（端到端伤害链路验收用）
     private bool _probeStarted;
+    private float _autoLeaveAfter;   // -autoleave N：N 秒后主动优雅断开（自动化验证重连/快照用）
+    private float _frameMsEma;       // 探针里的帧时间滑动平均（性能预算观测）
 
     // 客户端 AI 门控缓存（不能用 GameObject.Find：Enemies 根默认未激活，Find 找不到）
     private GameObject _waveSystem;
@@ -137,12 +139,17 @@ public class NetworkSessionManager : MonoBehaviour
             if (args[i] == "-probe") { _probe = true; continue; }
             if (args[i] == "-autoshoot") { _autoShoot = true; continue; }
             if (args[i] == "-port" && i + 1 < args.Length && ushort.TryParse(args[i + 1], out var p)) { port = p; continue; }
+            if (args[i] == "-autoleave" && i + 1 < args.Length && float.TryParse(args[i + 1], out var leave)) { _autoLeaveAfter = leave; continue; }
         }
 
         // 探针/自动射击不依赖连接事件：会话还没建立时也要出日志，便于自动化核对。
         // 必须先于连接动作启动——连接分支里有 return，放在后面会永远执行不到（坑 88 的同源问题）
         if (_probe || _autoShoot)
             StartProbe();
+
+        // 自动化：到点优雅离开（验证服务器快照采集与重连恢复）
+        if (_autoLeaveAfter > 0f)
+            StartCoroutine(AutoLeaveRoutine());
 
         for (int i = 0; i < args.Length; i++)
         {
@@ -166,6 +173,12 @@ public class NetworkSessionManager : MonoBehaviour
         // 无参数（正常从主菜单进入）：默认开 Host —— D16 单机=1 人房间，同一套代码路径
         if (autoHostWhenNoArgs && !IsRunning)
             Host();
+    }
+
+    private System.Collections.IEnumerator AutoLeaveRoutine()
+    {
+        yield return new WaitForSecondsRealtime(_autoLeaveAfter);
+        LeaveSession();
     }
 
     /// <summary>启动探针循环（幂等；编辑器侧也可由自动化脚本直接调用）</summary>
@@ -292,6 +305,19 @@ public class NetworkSessionManager : MonoBehaviour
         Debug.Log("[NetworkSessionManager] approve clientId=" + request.ClientNetworkId + " key=" + key);
     }
 
+    /// <summary>
+    /// 离开会话（M4/M5）：**优雅断开**——NGO 会先向对端发送 Disconnect 消息再关闭传输，
+    /// 服务器因此能立刻判定掉线并落快照；强杀进程只能等 UTP 超时，且会给服务器传输层留下 socket 异常
+    /// （M4 重连实证失败即此原因）。切场景前的收尾由 GameManager.ReturnToMenu 负责。
+    /// </summary>
+    public void LeaveSession()
+    {
+        if (_networkManager == null || !_networkManager.IsListening) return;
+        Debug.Log("[NetworkSessionManager] 主动离开会话（优雅断开）clientId=" + _networkManager.LocalClientId);
+        _networkManager.Shutdown();
+        _status = "Left";
+    }
+
     private void HandleClientConnected(ulong clientId)
     {        _status = "Connected (clientId=" + clientId + ")";
         Debug.Log("[NetworkSessionManager] Connected clientId=" + clientId + " | server=" + _networkManager.IsServer + " | host=" + _networkManager.IsHost);
@@ -332,6 +358,11 @@ public class NetworkSessionManager : MonoBehaviour
                       .Append(" kills=").Append(combat.Kills);
                 }
             }
+            // 性能预算（R4）：主机同时跑渲染 + NavMesh/感知，帧时间是最直接的余量指标
+            float ms = Time.unscaledDeltaTime * 1000f;
+            _frameMsEma = _frameMsEma <= 0f ? ms : Mathf.Lerp(_frameMsEma, ms, 0.2f);
+            sb.Append(" | frameMs=").Append(_frameMsEma.ToString("F1"));
+
             var wave = GameObject.Find("WaveSystem");
             sb.Append(" | waveActive=").Append(wave != null && wave.activeInHierarchy);
 
