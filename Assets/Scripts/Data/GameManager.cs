@@ -29,6 +29,8 @@ public class GameManager : MonoBehaviour
     public int CurrentWave { get; private set; }
     public int MaxWave { get; private set; }
     public float SurvivalTime { get; private set; }
+
+    private float _defeatCheckTimer;   // 全员倒地判负的轮询节拍（0.5s）
     public float GameOverDelay => gameOverDelay;
     public float VictoryDelay => victoryDelay;
 
@@ -55,12 +57,29 @@ public class GameManager : MonoBehaviour
         GameEvents.OnEnemyKilled -= HandleEnemyKilled;
     }
 
-    /// <summary>玩家死亡（带 PlayerId）：只响应本地玩家，远程副本死亡忽略（per-player 规则 M4 细化）</summary>
+    /// <summary>玩家死亡（带 PlayerId）：按**队伍**判定——还有能行动的人就不结束（D15 击倒可救）</summary>
     private void HandlePlayerDeath(int playerId)
     {
+        CheckTeamDefeat();
+    }
+
+    /// <summary>
+    /// 全员倒地/阵亡即判负（D15）：倒地与死亡都是服务器复制状态（PlayerCombatNetwork._downed/_dead），
+    /// 因此每个客户端都能自行收敛判断，不需要额外的"失败"Rpc（避免时序与丢包问题）。
+    /// </summary>
+    private void CheckTeamDefeat()
+    {
+        if (State != GameState.Playing) return;
         var registry = PlayerRegistry.Instance;
-        var local = registry != null ? registry.LocalPlayer : null;
-        if (local != null && local.PlayerId != playerId) return;
+        if (registry == null || registry.Players.Count == 0) return;
+
+        foreach (var player in registry.Players)
+        {
+            if (player == null) continue;
+            var combat = player.Combat;
+            bool incapacitated = combat != null && (combat.IsDowned || combat.IsDead);
+            if (!incapacitated) return;   // 还有能行动的人
+        }
         TriggerGameOver();
     }
 
@@ -73,9 +92,17 @@ public class GameManager : MonoBehaviour
 
     private void Update()
     {
-        // 存活时间仅在 Playing 时累计（暂停 timeScale=0 时 deltaTime=0，天然不计时）
+        // 存活时间仅在 Playing 时累计（暂停时不计时；timeScale 恒为 1，靠状态门控）
         if (State == GameState.Playing)
             SurvivalTime += Time.deltaTime;
+
+        // 倒地不触发 OnPlayerDeath（那是真死），"全员倒地判负"靠 0.5s 轮询收敛（D15）
+        _defeatCheckTimer -= Time.deltaTime;
+        if (_defeatCheckTimer <= 0f)
+        {
+            _defeatCheckTimer = 0.5f;
+            CheckTeamDefeat();
+        }
     }
 
     /// <summary>玩家死亡（OnPlayerDeath 订阅入口）：立即进入 GameOver（不置 timeScale=0，世界保持活动），延迟后广播结算</summary>
@@ -118,23 +145,25 @@ public class GameManager : MonoBehaviour
 
     public void SetMaxWave(int maxWave) => MaxWave = maxWave;
 
-    /// <summary>暂停：timeScale=0 + 禁用玩家操控脚本 + 解锁鼠标（原 PauseMenu 职责）</summary>
+    /// <summary>
+    /// 暂停（联机 M4 改造）：**不再置 timeScale=0**。
+    /// 多人里"暂停"只是本地打开菜单：世界在服务器上照跑（否则主机会冻结整个战局、客户端会冻结插值/波次进度）。
+    /// 本端只是交出操控 + 解锁鼠标，State=Paused 仅用于 UI 与"暂停中不累计存活时间"。
+    /// </summary>
     public void Pause()
     {
         if (State != GameState.Playing) return;
         State = GameState.Paused;
-        Time.timeScale = 0f;
         SetScriptsEnabled(false);
         Cursor.lockState = CursorLockMode.None;
         Cursor.visible = true;
     }
 
-    /// <summary>恢复：还原 timeScale 与脚本，重新锁定鼠标</summary>
+    /// <summary>恢复：还原脚本与鼠标（timeScale 恒为 1，不需要还原）</summary>
     public void Resume()
     {
         if (State != GameState.Paused) return;
         State = GameState.Playing;
-        Time.timeScale = 1f;
         SetScriptsEnabled(true);
         Cursor.lockState = CursorLockMode.Locked;
         Cursor.visible = false;

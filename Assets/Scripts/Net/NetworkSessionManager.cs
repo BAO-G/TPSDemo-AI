@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using Unity.Netcode;
 using Unity.Netcode.Transports.UTP;
 using UnityEngine;
@@ -29,11 +30,14 @@ public class NetworkSessionManager : MonoBehaviour
     [Tooltip("无命令行参数时自动开 Host（D16：单机=1 人房间），保证正常点开始游戏即可游玩")]
     [SerializeField] private bool autoHostWhenNoArgs = true;
 
+    /// <summary>场景单例（PlayerCombatNetwork 取稳定身份键用；不做会话数据存储）</summary>
+    public static NetworkSessionManager Instance { get; private set; }
+
     private NetworkManager _networkManager;
     private UnityTransport _transport;
     private string _ipInput;
     private string _status = "Idle";
-    private bool _showPanel = true;
+    private bool _showPanel = false;   // F8 调试面板：M4 起默认收起（正式入口在主菜单大厅），F8 随时唤出排障
     private bool _probe;   // -probe：每 2 秒输出玩家位置/战斗状态探针日志（自动化测试用）
     private bool _autoShoot;   // -autoshoot：本地玩家每秒朝最近的另一名玩家开一枪（端到端伤害链路验收用）
     private bool _probeStarted;
@@ -50,6 +54,7 @@ public class NetworkSessionManager : MonoBehaviour
     private void Awake()
     {
         Application.runInBackground = true;   // 双开测试时失去焦点也要继续跑网络循环
+        Instance = this;
 
         _networkManager = GetComponent<NetworkManager>();
         _transport = GetComponent<UnityTransport>();
@@ -82,6 +87,11 @@ public class NetworkSessionManager : MonoBehaviour
         _networkManager.OnClientConnectedCallback += HandleClientConnected;
         _networkManager.OnClientDisconnectCallback += HandleClientDisconnected;
 
+        // 联机 M4：连接审批——用客户端携带的稳定身份键（PlayerPrefs GUID）实现断线重连恢复。
+        // 开启后所有连接（含 Host 自身）都必须由回调批准，否则连不上。
+        _networkManager.NetworkConfig.ConnectionApproval = true;
+        _networkManager.ConnectionApprovalCallback = HandleConnectionApproval;
+
         // 缓存门控对象（含未激活的根物体——Enemies 根默认是未激活状态）
         _waveSystem = FindRoot("WaveSystem");
         _enemiesRoot = FindRoot("Enemies");
@@ -90,6 +100,9 @@ public class NetworkSessionManager : MonoBehaviour
 
         // M2：玩家快照仓库随 NetworkManager 常驻（断线重连地基，§4.3）
         PlayerSnapshotStore.EnsureInstance(gameObject);
+
+        // M4：战斗 HUD 叠加层（倒地提示/救援提示/记分板）
+        CombatOverlayUI.EnsureExists();
     }
 
     /// <summary>按名字在场景根物体里查找（包含未激活对象；GameObject.Find 只找激活对象）</summary>
@@ -137,6 +150,19 @@ public class NetworkSessionManager : MonoBehaviour
             if (args[i] == "-join" && i + 1 < args.Length && !IsRunning) { Join(args[i + 1]); return; }
         }
 
+        // 联机 M4：主菜单大厅选定的连接方式（Host/Join + IP/端口/LAN），一次性消费
+        var lobbyMode = LobbyIntent.Consume(out var lobbyAddress, out var lobbyPort, out var lobbyLan);
+        if (lobbyMode != LobbyIntent.Mode.None && !IsRunning)
+        {
+            port = lobbyPort;
+            lanMode = lobbyLan;
+            _ipInput = lobbyAddress;
+            Debug.Log("[NetworkSessionManager] 大厅意图=" + lobbyMode + " addr=" + lobbyAddress + " port=" + port + " lan=" + lanMode);
+            if (lobbyMode == LobbyIntent.Mode.Host) Host();
+            else Join(lobbyAddress);
+            return;
+        }
+
         // 无参数（正常从主菜单进入）：默认开 Host —— D16 单机=1 人房间，同一套代码路径
         if (autoHostWhenNoArgs && !IsRunning)
             Host();
@@ -160,6 +186,7 @@ public class NetworkSessionManager : MonoBehaviour
     {
         if (IsRunning) return;
         ApplyConnectionData("127.0.0.1", lanMode ? "0.0.0.0" : "127.0.0.1");
+        // 主机自身也要过审批回调（ConnectionApproval 开启后 Host 同样走这条），载荷留空由服务器生成键
         if (!_networkManager.StartHost())
         {
             _status = "StartHost failed";
@@ -184,6 +211,8 @@ public class NetworkSessionManager : MonoBehaviour
         // 客户端只 Bind+Connect、不做 Listen，UDP 源端口由系统分配临时端口；
         // listenAddress 对客户端不起作用（UTP 内部固定 AnyIpv4），这里传回环仅为语义清晰
         ApplyConnectionData(ip, "127.0.0.1");
+        // M4 重连：把稳定身份键放进连接载荷，服务器据此找到上次的快照
+        _networkManager.NetworkConfig.ConnectionData = System.Text.Encoding.UTF8.GetBytes(LocalPlayerKey());
         if (!_networkManager.StartClient())
         {
             _status = "StartClient failed";
@@ -215,9 +244,56 @@ public class NetworkSessionManager : MonoBehaviour
         ApplyServerClientGating();
     }
 
-    private void HandleClientConnected(ulong clientId)
+    // ============================================================
+    //  连接审批 / 稳定身份键（M4 断线重连地基）
+    // ============================================================
+
+    /// <summary>clientId → 稳定身份键（仅服务器侧维护）</summary>
+    private readonly Dictionary<ulong, string> _clientKeys = new Dictionary<ulong, string>();
+
+    /// <summary>本机稳定身份键（PlayerPrefs 持久化，重连后不变）</summary>
+    public static string LocalPlayerKey()
     {
-        _status = "Connected (clientId=" + clientId + ")";
+        const string prefKey = "Net.PlayerKey";
+        string key = PlayerPrefs.GetString(prefKey, "");
+        if (string.IsNullOrEmpty(key))
+        {
+            key = System.Guid.NewGuid().ToString("N");
+            PlayerPrefs.SetString(prefKey, key);
+            PlayerPrefs.Save();
+        }
+        return key;
+    }
+
+    /// <summary>取某客户端的稳定身份键（服务器侧；未知返回空）</summary>
+    public string GetPlayerKey(ulong clientId)
+        => _clientKeys.TryGetValue(clientId, out var key) ? key : null;
+
+    /// <summary>
+    /// 连接审批：解析客户端载荷里的稳定身份键并批准连接。
+    /// 开启 ConnectionApproval 后，Host 自身的连接也会走这里（载荷为空 → 用本机键）。
+    /// </summary>
+    private void HandleConnectionApproval(Unity.Netcode.NetworkManager.ConnectionApprovalRequest request,
+        Unity.Netcode.NetworkManager.ConnectionApprovalResponse response)
+    {
+        string key = null;
+        if (request.Payload != null && request.Payload.Length > 0)
+        {
+            try { key = System.Text.Encoding.UTF8.GetString(request.Payload); }
+            catch { key = null; }
+        }
+        // 长度兜底：非法/超长载荷一律退回本机键（不拒绝连接，避免误伤正常玩家）
+        if (string.IsNullOrEmpty(key) || key.Length > 64)
+            key = LocalPlayerKey();
+
+        _clientKeys[request.ClientNetworkId] = key;
+        response.Approved = true;
+        response.CreatePlayerObject = true;
+        Debug.Log("[NetworkSessionManager] approve clientId=" + request.ClientNetworkId + " key=" + key);
+    }
+
+    private void HandleClientConnected(ulong clientId)
+    {        _status = "Connected (clientId=" + clientId + ")";
         Debug.Log("[NetworkSessionManager] Connected clientId=" + clientId + " | server=" + _networkManager.IsServer + " | host=" + _networkManager.IsHost);
         ApplyServerClientGating();
     }
@@ -250,6 +326,8 @@ public class NetworkSessionManager : MonoBehaviour
                       .Append(" res=").Append(combat.Reserve)
                       .Append(" widx=").Append(combat.WeaponIndex)
                       .Append(" dead=").Append(combat.IsDead)
+                      .Append(" dn=").Append(combat.IsDowned)
+                      .Append(" bleed=").Append(combat.BleedOutRemaining.ToString("F0"))
                       .Append(" gren=").Append(combat.GrenadeCount)
                       .Append(" kills=").Append(combat.Kills);
                 }

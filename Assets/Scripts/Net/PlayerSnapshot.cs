@@ -15,6 +15,8 @@ public struct PlayerSnapshot
     public ulong ClientId;
     /// <summary>玩法层 PlayerId（当前实现=ClientId，见 PlayerNetworkSetup）</summary>
     public int PlayerId;
+    /// <summary>稳定身份键（M4）：客户端 PlayerPrefs 里的 GUID，重连后不变，快照按它索引</summary>
+    public string Key;
 
     public float Health;
     public bool Dead;
@@ -36,7 +38,8 @@ public struct PlayerSnapshot
     public override string ToString()
     {
         var sb = new StringBuilder();
-        sb.Append("clientId=").Append(ClientId)
+        sb.Append("key=").Append(string.IsNullOrEmpty(Key) ? "-" : Key)
+          .Append(" clientId=").Append(ClientId)
           .Append(" playerId=").Append(PlayerId)
           .Append(" hp=").Append(Health.ToString("F1"))
           .Append(" dead=").Append(Dead)

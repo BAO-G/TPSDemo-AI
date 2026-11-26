@@ -68,8 +68,11 @@ public class EnemyWaveGenerator : MonoBehaviour
     {
         if (IsPureClient()) return;   // 纯客户端不推进波次（可逆，见 IsPureClient 注释）
         if (waveConfig == null || waveConfig.waves == null || waveConfig.waves.Length == 0) return;
-        // 非 Playing（暂停/结算）不推进波次（暂停 timeScale=0 时 deltaTime=0 天然冻结，此处防结算后仍刷怪）
-        if (GameManager.Instance != null && GameManager.Instance.State != GameManager.GameState.Playing) return;
+        // M4：暂停不再冻结世界（timeScale 恒为 1），所以只有"结算"才停波次；
+        // 若仍按 State!=Playing 拦截，主机一按暂停整个战局就不推进了
+        if (GameManager.Instance != null &&
+            (GameManager.Instance.State == GameManager.GameState.GameOver ||
+             GameManager.Instance.State == GameManager.GameState.Victory)) return;
 
         switch (_phase)
         {

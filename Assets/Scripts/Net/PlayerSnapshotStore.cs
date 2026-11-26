@@ -12,7 +12,9 @@ public class PlayerSnapshotStore : MonoBehaviour
 {
     public static PlayerSnapshotStore Instance { get; private set; }
 
-    private readonly Dictionary<ulong, PlayerSnapshot> _snapshots = new Dictionary<ulong, PlayerSnapshot>();
+    // M4：按**稳定身份键**索引（客户端 PlayerPrefs GUID），重连后会拿到新的 ClientId，
+    // 用 ClientId 索引会在重连后失效；无键的旧调用统一折算成 "c:<clientId>" 兼容
+    private readonly Dictionary<string, PlayerSnapshot> _snapshots = new Dictionary<string, PlayerSnapshot>();
 
     /// <summary>已缓存快照数量</summary>
     public int Count => _snapshots.Count;
@@ -50,15 +52,32 @@ public class PlayerSnapshotStore : MonoBehaviour
     /// <summary>写入/覆盖某玩家快照（同 ClientId 后写覆盖先写）</summary>
     public void Capture(PlayerSnapshot snapshot)
     {
-        _snapshots[snapshot.ClientId] = snapshot;
+        _snapshots[KeyOf(snapshot.Key, snapshot.ClientId)] = snapshot;
         SnapshotCaptured?.Invoke(snapshot);
         Debug.Log("[Snapshot] captured " + snapshot);
     }
 
-    public bool TryGet(ulong clientId, out PlayerSnapshot snapshot) => _snapshots.TryGetValue(clientId, out snapshot);
+    /// <summary>按稳定身份键取快照（重连恢复用）</summary>
+    public bool TryGet(string key, out PlayerSnapshot snapshot)
+    {
+        if (string.IsNullOrEmpty(key)) { snapshot = default; return false; }
+        return _snapshots.TryGetValue(key, out snapshot);
+    }
 
-    /// <summary>清除某玩家快照（玩家重新连上并接管会话时）</summary>
-    public void Remove(ulong clientId) => _snapshots.Remove(clientId);
+    /// <summary>兼容：按 ClientId 取（无稳定键时的旧路径）</summary>
+    public bool TryGet(ulong clientId, out PlayerSnapshot snapshot)
+        => _snapshots.TryGetValue(KeyOf(null, clientId), out snapshot);
+
+    public void Remove(string key)
+    {
+        if (!string.IsNullOrEmpty(key)) _snapshots.Remove(key);
+    }
+
+    /// <summary>兼容：按 ClientId 清除</summary>
+    public void Remove(ulong clientId) => _snapshots.Remove(KeyOf(null, clientId));
+
+    private static string KeyOf(string key, ulong clientId)
+        => string.IsNullOrEmpty(key) ? "c:" + clientId : key;
 
     /// <summary>清空全部快照（会话结束）</summary>
     public void Clear() => _snapshots.Clear();

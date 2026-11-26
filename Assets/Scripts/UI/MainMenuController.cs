@@ -38,17 +38,23 @@ public class MainMenuController : MonoBehaviour
     public float hoverScale = 1.06f;
 
     // PlayerPrefs 键（游戏场景用相同键读取）
-    public const string KeySensitivity = "Settings.Sensitivity";
-    public const string KeyMasterVolume = "Settings.MasterVolume";
+    public const string KeySensitivity = "Settings.Sensitivity";    public const string KeyMasterVolume = "Settings.MasterVolume";
     public const string KeySFXVolume = "Settings.SFXVolume";
     public const string KeyFOV = "Settings.FOV";
     public const string KeyAutoShoot = "Settings.AutoShoot";
+
+    private LobbyPanel _lobby;   // M4：代码创建的大厅面板
 
     private void Start()
     {
         LoadSettings();
         BindEvents();
         SetupHoverAnimations();
+
+        // 联机 M4：大厅面板（Host/Join）由代码挂在同一 Canvas 下，替换 M1 的游戏内 F8 面板
+        var canvas = FindObjectOfType<Canvas>();
+        if (canvas != null)
+            _lobby = LobbyPanel.Create(canvas.transform);
 
         // 入场动画：主菜单淡入
         menuPanel.alpha = 0f;
@@ -181,8 +187,16 @@ public class MainMenuController : MonoBehaviour
         SetPanel(menuPanel, settingsPanel);
     }
 
-    private void OnPlay()
+    public void OnPlay()
     {
+        // 联机 M4：进入多人大厅（Host / Join），由 LobbyPanel 负责参数与场景加载
+        if (_lobby != null)
+        {
+            _lobby.Show();
+            return;
+        }
+
+        // 回退（大厅创建失败时）：直接单机开局
         // 显示 Loading 并异步加载游戏场景
         SetPanel(loadingPanel, menuPanel);
         if (loadingProgress != null)

@@ -3,6 +3,9 @@ using System.Collections.Generic;
 using Unity.Collections;
 using Unity.Netcode;
 using UnityEngine;
+#if ENABLE_INPUT_SYSTEM
+using UnityEngine.InputSystem;
+#endif
 
 /// <summary>
 /// 玩家战斗同步（联机 M2，MULTIPLAYER_PLAN §3/§4.2/§4.3）。
@@ -26,6 +29,11 @@ public class PlayerCombatNetwork : NetworkBehaviour
         new NetworkVariable<float>(100f, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Server);
     private readonly NetworkVariable<bool> _dead =
         new NetworkVariable<bool>(false, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Server);
+    // D15 击倒可救：倒地（不可行动但未死）+ 放血倒计时（秒，客户端 UI 读）
+    private readonly NetworkVariable<bool> _downed =
+        new NetworkVariable<bool>(false, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Server);
+    private readonly NetworkVariable<float> _bleedOut =
+        new NetworkVariable<float>(0f, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Server);
     private readonly NetworkVariable<int> _weaponIndex =
         new NetworkVariable<int>(0, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Server);
     private readonly NetworkVariable<int> _magazine =
@@ -87,13 +95,16 @@ public class PlayerCombatNetwork : NetworkBehaviour
         _weaponIndex.OnValueChanged += HandleWeaponIndexChanged;
         _medkits.OnValueChanged += HandleMedkitsChanged;
         _grenades.OnValueChanged += HandleGrenadesChanged;
+        _downed.OnValueChanged += HandleDownedChanged;
 
         if (IsServer)
         {
+            // M4：取稳定身份键（重连时用它找上次的快照）
+            PlayerKey = NetworkSessionManager.Instance != null
+                ? NetworkSessionManager.Instance.GetPlayerKey(OwnerClientId) : null;
+
             // 等一帧：让 WeaponManager/PlayerHealth/GrenadeThrower 的 Start 全部跑完再读配置
             StartCoroutine(ServerInitRoutine());
-            if (PlayerSnapshotStore.Instance != null)
-                PlayerSnapshotStore.Instance.Remove(OwnerClientId);   // 新会话清掉旧快照
         }
     }
 
@@ -104,6 +115,7 @@ public class PlayerCombatNetwork : NetworkBehaviour
         _weaponIndex.OnValueChanged -= HandleWeaponIndexChanged;
         _medkits.OnValueChanged -= HandleMedkitsChanged;
         _grenades.OnValueChanged -= HandleGrenadesChanged;
+        _downed.OnValueChanged -= HandleDownedChanged;
 
         // 掉线：服务器保存快照供 M4 重连恢复。
         // 关停/切场景时 NetworkManager 已不在监听，此时采集会把"尸体状态"当快照写入（审查 S2），必须跳过
@@ -141,6 +153,14 @@ public class PlayerCombatNetwork : NetworkBehaviour
         _magazine.Value = _slotMagazine[0];
         _reserve.Value = _slotReserve[0];
         _serverInitialized = true;
+
+        // M4 断线重连：同一稳定身份键存在快照 → 按快照恢复（默认值先写好，再覆盖）
+        if (!string.IsNullOrEmpty(PlayerKey) && PlayerSnapshotStore.Instance != null &&
+            PlayerSnapshotStore.Instance.TryGet(PlayerKey, out var snap))
+        {
+            ApplySnapshotServer(snap);
+            PlayerSnapshotStore.Instance.Remove(PlayerKey);   // 用掉即清，避免"每局都恢复成上次状态"
+        }
 
         // 后加入的客户端不知道哪些拾取物已被领走——下发已消耗索引，避免"踩上去捡不起来"的幽灵拾取物（审查 S2）
         var pickupReg = PickupRegistry.Instance;
@@ -567,10 +587,34 @@ public class PlayerCombatNetwork : NetworkBehaviour
             _animatorNet.BroadcastTrigger(PlayerAnimId.Throw, OwnerClientId);
     }
 
-    /// <summary>服务器权威扣血入口（PlayerHealth 在服务器侧调用）：更新 NetworkVariable 并广播表现</summary>
+    /// <summary>是否为本地玩家（联机表现/HUD 判断用）</summary>
+    public bool IsLocalOwner => IsSpawned && IsOwner;
+
+    /// <summary>是否已倒地（D15：可被队友扶起，倒地期间免疫伤害）</summary>
+    public bool IsDowned => _downed.Value;
+    /// <summary>倒地放血剩余秒数（UI 倒计时用；未倒地时为 0）</summary>
+    public float BleedOutRemaining => _bleedOut.Value;
+    /// <summary>本地玩家当前可救援的倒地队友（无则 null）</summary>
+    public PlayerIdentity ReviveTarget { get; private set; }
+
+    /// <summary>稳定身份键（服务器侧：来自连接审批的载荷；重连后保持不变，快照按它索引）</summary>
+    public string PlayerKey { get; private set; }
+
+    [Header("D15 倒地/救援")]
+    [SerializeField] private float bleedOutTime = 45f;          // 倒地后到阵亡的秒数
+    [SerializeField] private float reviveHoldTime = 1.2f;       // 按住救援键的时长
+    [SerializeField] private float reviveRange = 3f;            // 可救援距离（米）
+    [SerializeField] [Range(0.1f, 1f)] private float reviveHealthFraction = 0.3f;   // 扶起后血量比例
+
+    private float _reviveHoldTimer;
+    private Coroutine _bleedOutRoutine;
+
+    /// <summary>服务器扣血入口（PlayerHealth 在服务器侧调用）：更新 NetworkVariable 并广播表现</summary>
     public void ServerApplyDamage(float amount, Vector3 sourcePos, int attackerId)
     {
         if (!IsServer || !_serverInitialized || _dead.Value || amount <= 0f) return;
+        // 倒地期间免疫伤害（否则队友还没赶到就被补刀，"可救"没有意义）
+        if (_downed.Value) return;
 
         float max = _playerHealth != null ? _playerHealth.maxHealth : 100f;
         float next = Mathf.Max(0f, _health.Value - amount);
@@ -579,13 +623,147 @@ public class PlayerCombatNetwork : NetworkBehaviour
         // 受击表现（受击动画全端；指示器/音效/红屏只有本人）
         HitRpc(sourcePos, amount);
 
-        // 死亡：只走 _dead 复制（各端 OnValueChanged → ApplyNetworkDeath 播动画）。
-        // 不要再额外广播 Death 触发器——状态与事件两条通道会双触发死亡动画（M2 审查 S1）
-        if (next <= 0f)
+        if (next > 0f) return;
+
+        // D15：多人才有"倒地可救"——单人（1 人房）血量归零直接阵亡，保留单机原体验
+        CancelReload();
+        bool hasTeammate = PlayerRegistry.Instance != null && PlayerRegistry.Instance.Players.Count > 1;
+        if (hasTeammate) EnterDownedServer();
+        else _dead.Value = true;
+    }
+
+    // ============================================================
+    //  D15 倒地 / 救援（服务器权威；状态用 NetworkVariable，动作/提示在本地表现层）
+    // ============================================================
+
+    /// <summary>服务器：进入倒地——血量置 0、开免疫、启动放血倒计时</summary>
+    private void EnterDownedServer()
+    {
+        if (!IsServer) return;
+        _health.Value = 0f;
+        _downed.Value = true;
+        _bleedOut.Value = bleedOutTime;
+        if (_bleedOutRoutine != null) StopCoroutine(_bleedOutRoutine);
+        _bleedOutRoutine = StartCoroutine(BleedOutRoutine());
+    }
+
+    /// <summary>服务器：放血倒计时（每秒同步剩余秒数给 UI）</summary>
+    private IEnumerator BleedOutRoutine()
+    {
+        float remain = bleedOutTime;
+        while (remain > 0f)
         {
-            CancelReload();
+            if (!_downed.Value || _dead.Value) { _bleedOutRoutine = null; yield break; }
+            remain -= Time.deltaTime;
+            _bleedOut.Value = Mathf.Max(0f, remain);
+            yield return null;
+        }
+        _bleedOutRoutine = null;
+
+        // 放血结束 → 真正阵亡
+        if (_downed.Value && !_dead.Value)
+        {
+            _downed.Value = false;
             _dead.Value = true;
         }
+    }
+
+    /// <summary>服务器：被队友扶起（距离与存活校验在 ReviveServerRpc 已做）</summary>
+    private void ServerReviveBy(ulong reviverClientId)
+    {
+        if (!IsServer || !_downed.Value || _dead.Value) return;
+
+        PlayerIdentity reviver = null;
+        var registry = PlayerRegistry.Instance;
+        if (registry != null)
+        {
+            foreach (var player in registry.Players)
+            {
+                if (player != null && player.PlayerId == (int)reviverClientId) { reviver = player; break; }
+            }
+        }
+        if (reviver == null) return;
+        if ((reviver.transform.position - transform.position).sqrMagnitude > reviveRange * reviveRange) return;
+
+        if (_bleedOutRoutine != null) { StopCoroutine(_bleedOutRoutine); _bleedOutRoutine = null; }
+        _downed.Value = false;
+        _bleedOut.Value = 0f;
+        float max = _playerHealth != null ? _playerHealth.maxHealth : 100f;
+        _health.Value = Mathf.Max(1f, max * reviveHealthFraction);
+    }
+
+    /// <summary>
+    /// Owner 每帧：找最近的倒地队友，按住 F 一段时间发起救援。
+    /// （不动 Input Actions 资源：直接用 Keyboard 读键，避免改 .inputactions 与预制体绑定）
+    /// </summary>
+    private void Update()
+    {
+        if (!IsSpawned || !IsOwner) return;
+
+        ReviveTarget = null;
+        if (_dead.Value || _downed.Value) { _reviveHoldTimer = 0f; return; }
+        // 暂停/结算期间不接受救援操作（世界照跑，但本端操控已交出）
+        if (GameManager.Instance != null && GameManager.Instance.State != GameManager.GameState.Playing)
+        {
+            _reviveHoldTimer = 0f;
+            return;
+        }
+
+        var registry = PlayerRegistry.Instance;
+        if (registry != null)
+        {
+            float best = reviveRange * reviveRange;
+            foreach (var player in registry.Players)
+            {
+                if (player == null || player == _identity) continue;
+                var combat = player.Combat;
+                if (combat == null || !combat.IsDowned || combat.IsDead) continue;
+                float sqr = (player.transform.position - transform.position).sqrMagnitude;
+                if (sqr <= best) { best = sqr; ReviveTarget = player; }
+            }
+        }
+
+        if (ReviveTarget == null) { _reviveHoldTimer = 0f; return; }
+
+#if ENABLE_INPUT_SYSTEM
+        bool holding = Keyboard.current != null && Keyboard.current.fKey.isPressed;
+#else
+        bool holding = Input.GetKey(KeyCode.F);
+#endif
+        if (!holding) { _reviveHoldTimer = 0f; return; }
+
+        _reviveHoldTimer += Time.deltaTime;
+        if (_reviveHoldTimer >= reviveHoldTime)
+        {
+            _reviveHoldTimer = 0f;
+            var targetNetObj = ReviveTarget.GetComponent<NetworkObject>();
+            if (targetNetObj != null) ReviveServerRpc(targetNetObj.NetworkObjectId);
+        }
+    }
+
+    /// <summary>救援请求：由救援者发出，服务器转发到目标玩家结算</summary>
+    [ServerRpc]
+    private void ReviveServerRpc(ulong targetNetworkObjectId, ServerRpcParams rpcParams = default)
+    {
+        if (!IsServer || _dead.Value || _downed.Value) return;
+        if (NetworkManager.Singleton == null) return;
+        if (!NetworkManager.Singleton.SpawnManager.SpawnedObjects.TryGetValue(targetNetworkObjectId, out var netObj)) return;
+
+        var target = netObj.GetComponent<PlayerCombatNetwork>();
+        if (target == null || target == this) return;
+
+        // 救援者自身与目标的距离在这里再校验一次（目标侧也会校验，双保险）
+        if ((target.transform.position - transform.position).sqrMagnitude > reviveRange * reviveRange) return;
+        target.ServerReviveBy(rpcParams.Receive.SenderClientId);
+    }
+
+    /// <summary>倒地状态变化（各端）：本人交出操控并锁回鼠标的时机由 GameManager 管</summary>
+    private void HandleDownedChanged(bool previous, bool current)
+    {
+        if (!IsOwner) return;
+        // 只有"游戏中"才改操控：暂停/结算期间由 GameManager 自己管脚本开关
+        if (GameManager.Instance != null && GameManager.Instance.State == GameManager.GameState.Playing)
+            GameManager.Instance.SetScriptsEnabled(!current);
     }
 
     // ============================================================
@@ -688,12 +866,41 @@ public class PlayerCombatNetwork : NetworkBehaviour
     // ============================================================
 
     /// <summary>采集本玩家快照（仅服务器有意义）</summary>
+    /// <summary>服务器：按快照恢复玩家状态（重连）。倒地/死亡不恢复——回来后永远是站着的</summary>
+    private void ApplySnapshotServer(PlayerSnapshot snap)
+    {
+        float max = _playerHealth != null ? _playerHealth.maxHealth : 100f;
+        _health.Value = Mathf.Clamp(snap.Health, 1f, max);
+        _dead.Value = false;
+        _downed.Value = false;
+
+        int idx = Mathf.Clamp(snap.WeaponIndex, 0, SlotCount - 1);
+        _weaponIndex.Value = idx;
+        if (snap.SlotMagazine != null && snap.SlotReserve != null)
+        {
+            for (int i = 0; i < SlotCount && i < snap.SlotMagazine.Length; i++)
+            {
+                _slotMagazine[i] = snap.SlotMagazine[i];
+                _slotReserve[i] = snap.SlotReserve[i];
+            }
+        }
+        _magazine.Value = _slotMagazine[idx];
+        _reserve.Value = _slotReserve[idx];
+        _medkits.Value = Mathf.Max(0, snap.Medkits);
+        _grenades.Value = Mathf.Max(0, snap.Grenades);
+        _kills.Value = Mathf.Max(0, snap.Kills);
+
+        Debug.Log("[CombatNet] 快照恢复 key=" + snap.Key + " hp=" + _health.Value.ToString("F0") +
+                  " kills=" + _kills.Value + " widx=" + idx);
+    }
+
     public PlayerSnapshot BuildSnapshot()
     {
         return new PlayerSnapshot
         {
             ClientId = OwnerClientId,
             PlayerId = _identity != null ? _identity.PlayerId : (int)OwnerClientId,
+            Key = PlayerKey,
             Health = _health.Value,
             Dead = _dead.Value,
             WeaponIndex = _weaponIndex.Value,
@@ -712,6 +919,8 @@ public class PlayerCombatNetwork : NetworkBehaviour
         return "clientId=" + OwnerClientId +
                " hp=" + _health.Value.ToString("F0") +
                " dead=" + _dead.Value +
+               " downed=" + _downed.Value +
+               " bleed=" + _bleedOut.Value.ToString("F0") +
                " widx=" + _weaponIndex.Value +
                " mag=" + _magazine.Value +
                " res=" + _reserve.Value +

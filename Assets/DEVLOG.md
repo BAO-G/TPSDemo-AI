@@ -1969,6 +1969,62 @@ Play 验证时发现进入 Play 约 1 分钟后 `GameManager.State` 已是 `Game
 
 ---
 
+## 联机 M4：流程与 UX（2026-11-26）
+
+> **实施基准**：[MULTIPLAYER_PLAN.md](MULTIPLAYER_PLAN.md) v1.2 M4 节 | **分支**：`feature/multiplayer`
+> **范围**：正式大厅 UI（替换 F8 调试面板）、暂停去 timeScale、倒地/救援（D15）、全员倒地判负、记分板、断线重连（稳定身份键 + 快照恢复）。
+> **安全前置**：仍只走 127.0.0.1 回环（LAN 需在大厅显式勾选），未新增外联依赖。
+
+### 架构落地
+
+| 模块 | 实现 |
+|------|------|
+| 大厅 UI（替换 F8） | 新增 `LobbyPanel`（代码构建 uGUI，挂主菜单 Canvas）+ `LobbyIntent`（跨场景一次性意图）。主菜单「开始」→ 大厅（IP/端口/LAN/创建/加入）→ 加载游戏场景；`NetworkSessionManager` 读取意图后 Host/Join，F8 面板默认收起仅排障 |
+| 暂停（多人友好） | `GameManager.Pause` **不再置 `timeScale=0`**：State=Paused 仅用于 UI 与"暂停中不累计存活时间"，本端交出操控 + 解锁鼠标，世界在服务器上照跑；`EnemyWaveGenerator` 门控从 `State!=Playing` 改为"仅结算停波次" |
+| 倒地/救援（D15） | `PlayerCombatNetwork` 新增 `_downed` / `_bleedOut` 两个 NetworkVariable：血量归零 → 倒地（免疫伤害、放血 45s），放血结束才 `_dead=true`；队友靠近按住 F（1.2s）→ `ReviveServerRpc` → 服务器校验距离（3m）与目标状态 → 扶起并给 30% 血量 |
+| 单人不倒地 | 房内只有 1 人时血量归零直接阵亡（保留单机原体验），多人才进入倒地流程 |
+| 全员倒地判负 | `GameManager.CheckTeamDefeat`（0.5s 轮询 + 死亡事件）：所有玩家 `IsDowned` 或 `IsDead` → GameOver。判负依据是**复制状态**，因此每个客户端自行收敛，不需要额外"失败"Rpc |
+| 记分板/倒地 HUD | 新增 `CombatOverlayUI`（自建 Canvas，sortingOrder 900）：倒地全屏提示 + 放血倒计时、可救援提示、按住 H 显示记分板（玩家/血量/状态/击杀） |
+| 断线重连（地基） | `PlayerSnapshotStore` 改为按**稳定身份键**索引；`NetworkSessionManager` 开启 `ConnectionApproval`，客户端把 `PlayerPrefs` 里的 GUID 放进连接载荷，服务器批准并记录 `clientId→key`；玩家 spawn 时若存在同键快照则恢复血量/各槽弹药/手雷/医疗包/击杀数 |
+
+### 新增/修改文件
+
+| 文件 | 说明 |
+|------|------|
+| `Scripts/Net/LobbyIntent.cs`（新） | 主菜单→游戏场景的连接意图（Host/Join + IP/端口/LAN），消费即清 |
+| `Scripts/UI/LobbyPanel.cs`（新） | 大厅面板（代码建 uGUI）：创建房间/加入房间/端口/LAN/返回 |
+| `Scripts/UI/CombatOverlayUI.cs`（新） | 倒地提示 + 救援提示 + 记分板 |
+| `Scripts/UI/MainMenuController.cs` | 「开始」改为打开大厅（保留旧加载流程作回退） |
+| `Scripts/Data/GameManager.cs` | 暂停去 timeScale；`CheckTeamDefeat` 全员倒地判负 |
+| `Scripts/Net/PlayerCombatNetwork.cs` | 倒地/放血/救援 + `PlayerKey` + 快照恢复 `ApplySnapshotServer` |
+| `Scripts/Net/NetworkSessionManager.cs` | 大厅意图接入、`ConnectionApproval`、稳定键表、单例、F8 面板默认收起 |
+| `Scripts/Net/PlayerSnapshot.cs` / `PlayerSnapshotStore.cs` | 快照加 `Key`，仓库改按稳定键索引（保留 ClientId 兼容重载） |
+| `Scripts/Enemy/EnemyWaveGenerator.cs` | 暂停不再停波次（仅结算停） |
+
+### 验证记录
+
+| 检查点 | 结果 |
+|--------|------|
+| 编译 | 0 错 0 警 ✅ |
+| 构建 | StandaloneWindows64 0 error（M4 客户端 `Builds/M4`）✅ |
+| 连接审批 | 主机自助审批通过（clientId=0 key=02f1260e…）；客户端带键连接被批准（clientId=1 key=f743dbcf…）✅ |
+| 倒地（多人） | 主机血量归零 → `downed=True dead=False bleed=45`，GameManager 仍 Playing（队友还活着）✅ |
+| 救援 | `ServerReviveBy(队友)` → `hp=30`（30%）、`downed=False`，HUD 同步 30 ✅ |
+| 全员倒地 | 两名玩家均倒地 → 主机 `GameState=GameOver`；客户端副本 `dn=True bleed=38` 同步 ✅ |
+| 记分板/倒地 HUD | `CombatOverlayUI` 随会话创建，读复制状态（无异常）✅ |
+| 快照采集（带键） | 客户端掉线 → 服务器采集 `key=f743dbcf… hp=64 mag=[30,40,12] res=[120,160,60]` ✅ |
+| **重连恢复** | **未通过实证**：客户端进程被强杀后用同一身份键重连，服务器审批回调已批准（日志有 approve），但客户端始终拿不到玩家对象、服务器 `ConnectedClientsIds` 仍为 1；编辑器日志显示 UTP 在强杀后出现 `Failed to send Disconnect message` / socket 报错。**判断为强杀导致服务器传输层 socket 异常**，而非审批/恢复逻辑问题；需用"主动退出（Leave）"复测。恢复代码 `ApplySnapshotServer` 已就位但**未经端到端验证** |
+
+### 已知限制 / 待办（M5）
+
+- **重连未完成端到端验证**：需在暂停菜单加「离开房间」（优雅 Disconnect 发 Disconnect 消息而非断链）后复测恢复；若优雅退出仍失败，需排查 UTP 连接复用行为
+- **大厅 UI 为代码构建**：纯色块 + 系统字体，与主菜单美术风格不统一，M5 可换正式美术资源
+- **倒地无专门动画**：复用受击动作 + 全屏提示；M5 可加倒地 Pose
+- **记分板未做队伍区分**（当前全是队友）
+- **暂停期间敌人仍会攻击**：多人设计如此（世界照跑），需在暂停面板加提示文案
+
+---
+
 ## 下一阶段
 
 > **联机改造已立项（2026-11-14）**：项目方向变更为联网多人（学习目的），规划基准迁移至 [MULTIPLAYER_PLAN.md](MULTIPLAYER_PLAN.md) v1.2（D14 ListenServer+NGO+**Unity Transport 直连**——原 Relay/Lobby 已于当日晚因国内访问不确定性修订放弃 / D15 击倒可救 / D16 单机=1人房间 / D17 六人上限），开发分支 `feature/multiplayer`。单机阶段 4A~4F、阶段5、阶段6 已全部完成；4B 音效因 fal.ai Key 未配置长期挂起。
