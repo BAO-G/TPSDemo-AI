@@ -22,7 +22,7 @@ public class LobbyPanel : MonoBehaviour
     /// <summary>在现有 Canvas 下创建大厅面板（幂等）</summary>
     public static LobbyPanel Create(Transform canvasRoot)
     {
-        var existing = FindObjectOfType<LobbyPanel>();
+        var existing = FindObjectOfType<LobbyPanel>(true);   // 含未激活（面板 Hide 后是 inactive）
         if (existing != null) return existing;
         if (canvasRoot == null) return null;
 

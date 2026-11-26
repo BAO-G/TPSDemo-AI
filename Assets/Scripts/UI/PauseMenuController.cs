@@ -187,8 +187,12 @@ public class PauseMenuController : MonoBehaviour
             autoShootToggle.isOn = PlayerPrefs.GetInt("Settings.AutoShoot", 0) == 1;
     }
 
+    private bool _leaving;
+
     private void ReturnToMainMenu()
     {
+        if (_leaving) return;   // 审查 S13：连点会重复 Leave/加载
+        _leaving = true;
         // M5：先优雅断开（发 Disconnect 消息，服务器立即判定掉线并落快照），再切场景。
         // 直接切场景/强杀进程会让服务器只能等 UTP 超时，且可能留下 socket 异常（M4 重连实证失败原因）。
         StartCoroutine(LeaveThenReturn());

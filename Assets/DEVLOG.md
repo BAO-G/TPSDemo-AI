@@ -2094,6 +2094,28 @@ Play 验证时发现进入 Play 约 1 分钟后 `GameManager.State` 已是 `Game
 | **102** | 每个敌人刷新时报一条 `NetworkVariable is written to, but doesn't know its NetworkBehaviour yet` | `Instantiate → Spawn` 之间存在窗口（以及 Despawn 之后），此时写 NV 会报错。**修法：所有推送入口加 `IsSpawned` 守卫** |
 | **103** | 强杀进程的"重连"永远失败（服务器已审批但客户端拿不到玩家） | 不是审批逻辑问题：强杀会让服务器侧 UTP socket 进入异常（`Failed to send Disconnect message`）。**结论：必须走优雅 `Shutdown()`（暂停菜单「返回主菜单」/ `-autoleave`），服务器立即判定掉线并落快照** |
 
+### M4 审查修复（explore 子代理，2026-11-26）
+
+M4 初版提交 `f70e16e` 经独立审查，结论「有条件通过」：**5 个阻塞项**（均属"倒地/死亡/结算"这类跨端流程），已全部修复并复验：
+
+| 编号 | 问题 | 修法 |
+|------|------|------|
+| **B1** | 倒地玩家仍能开枪/换弹/切枪/治疗/拾取——限制只做在客户端（禁脚本），服务端没拦 | 请求入口与服务器入口统一加 `_downed` 判定（`RequestShot/Reload/SwitchWeapon/Pickup/ThrowGrenade/Heal` + 对应 `Server*`）；`GameManager.Resume` 也改为按本地玩家倒地/阵亡状态决定是否恢复脚本 |
+| **B2** | 放血死亡（倒地→真死）后本地操控被重新打开、无死亡提示，还能"诈尸开火" | `HandleDeadChanged` 补 `SetScriptsEnabled(false)`；`CombatOverlayUI` 增加"你已阵亡——观战队友"状态；`FirearmWeapon` 在倒地/阵亡时直接 return，不发起请求也不画预演曳光 |
+| **B3** | 记分板用 H，与"使用医疗包 H"冲突（按一下既吃药又开板） | 改为 **M**，提示文案同步 |
+| **B4** | 末波胜利不跨端：客户端没有"波次清空"这种复制状态可依，永远看不到 Victory | `GameManager.TriggerVictory` 在服务器侧遍历玩家广播 `BroadcastVictory()`（`Rpc(SendTo.NotServer)`），客户端本地 `TriggerVictory` 呈现 |
+| **B5** | 客户端在结算面板点"重玩"会 `Shutdown` 自己 → 等于退出房间并自建单机房，队友侧看到玩家消失 | `GameManager.Restart` 判断非服务器 → 改为"离开房间回主菜单"（新一局只能由主机开） |
+
+同批采纳：S1 断线清理 `_clientKeys`；**S2 审批兜底键不再用 `LocalPlayerKey()`**（那是主机自己的键，会把主机快照错配给新客户端）；S3 `hasTeammate` 改为"存在未阵亡队友"；S4 放血倒计时按整秒写（原每帧写，30Hz 带宽热点）；S7 预演曳光改 `RaycastNonAlloc`；S8 去掉重复注释；S9 大厅面板按含未激活查找（`Hide()` 后重进不再重复创建）；S13 返回主菜单防连点；S14 `Instance` 销毁置空。
+
+**复验（双实例）**：
+- 倒地客户端（`dn=True`）持续自动射击 6 秒 → `mag` 冻结在 17、主机 hp 稳定 96（修复前会继续掉弹并伤害主机）✅
+- 单人死亡路径：`mag 30→30`（射击被拦）、`GameManager=GameOver`、`WeaponManager.enabled=False` ✅
+- 放血倒计时 `bleed 36→35`（1 Hz）✅
+- 双实例冒烟：2 玩家、客户端开火 `mag 23→22`、敌人刷新、`frameMs≈7.2`、0 异常 ✅
+
+**坑 104：只在客户端"禁用脚本"不构成规则。** 倒地/死亡/暂停这类状态必须同时在**服务端入口**拦截——客户端禁脚本只影响本地表现，伪造 RPC 仍能开火；反过来只拦服务端而不禁本地脚本，会出现"诈尸开枪"的预演曳光。
+
 ---
 
 ## 下一阶段

@@ -121,6 +121,14 @@ public class GameManager : MonoBehaviour
     public void TriggerVictory()
     {
         if (State != GameState.Playing) return;
+
+        // B4（M4 审查）：胜利没有可依的复制状态（GameOver 靠全员倒地自收敛），必须服务器显式广播
+        var nm = Unity.Netcode.NetworkManager.Singleton;
+        if (nm != null && nm.IsServer && PlayerRegistry.Instance != null)
+        {
+            foreach (var player in PlayerRegistry.Instance.Players)
+                if (player != null && player.Combat != null) player.Combat.BroadcastVictory();
+        }
         State = GameState.Victory;
         SetScriptsEnabled(false);
         Cursor.lockState = CursorLockMode.None;
@@ -164,7 +172,12 @@ public class GameManager : MonoBehaviour
     {
         if (State != GameState.Paused) return;
         State = GameState.Playing;
-        SetScriptsEnabled(true);
+
+        // B1（M4 审查）：倒地/阵亡的玩家恢复游戏时不能顺手把操控脚本打开
+        var local = PlayerRegistry.Instance != null ? PlayerRegistry.Instance.LocalPlayer : null;
+        bool incapacitated = local != null && local.Combat != null &&
+                             (local.Combat.IsDowned || local.Combat.IsDead);
+        SetScriptsEnabled(!incapacitated);
         Cursor.lockState = CursorLockMode.Locked;
         Cursor.visible = false;
     }
@@ -208,6 +221,16 @@ public class GameManager : MonoBehaviour
     {
         Time.timeScale = 1f;
         GameSettings.ReloadForNextSession();   // 会话边界：丢弃静态缓存，新一局重读 PlayerPrefs（坑 85）
+
+        // B5（M4 审查）：只有服务器有资格"重开一局"。客户端点重玩如果 Shutdown+重载，
+        // 等于把自己从房间踢出去并且自建了一个单机房间（队友那边会看到"玩家消失"）。
+        var nm = Unity.Netcode.NetworkManager.Singleton;
+        if (nm != null && nm.IsListening && !nm.IsServer)
+        {
+            Debug.Log("[GameManager] 客户端点击重玩：改为离开房间回主菜单（新一局由主机决定）");
+            ReturnToMenu();
+            return;
+        }
         ResetNetworkThenLoad(gameplaySceneName);
     }
 

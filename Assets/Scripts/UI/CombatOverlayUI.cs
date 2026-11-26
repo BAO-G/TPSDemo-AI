@@ -83,7 +83,7 @@ public class CombatOverlayUI : MonoBehaviour
         score.rectTransform.sizeDelta = new Vector2(760f, 460f);
         _scoreGroup = score.gameObject.AddComponent<CanvasGroup>();
 
-        var title = NewText(score.transform, "Title", "记分板（按住 H 查看）", 26, TextAnchor.MiddleCenter);
+        var title = NewText(score.transform, "Title", "记分板（按住 M 查看）", 26, TextAnchor.MiddleCenter);
         Anchor(title.rectTransform, new Vector2(0.5f, 1f), new Vector2(0f, -40f), new Vector2(700f, 40f));
 
         var header = NewText(score.transform, "Header", "玩家            血量    状态      击杀", 20, TextAnchor.MiddleLeft);
@@ -109,18 +109,21 @@ public class CombatOverlayUI : MonoBehaviour
         var combat = local != null ? local.Combat : null;
 
         bool downed = combat != null && combat.IsDowned && !combat.IsDead;
-        SetGroup(_downedGroup, downed);
+        bool dead = combat != null && combat.IsDead;
+        SetGroup(_downedGroup, downed || dead);
         if (downed)
             _downedTimer.text = "阵亡倒计时 " + Mathf.CeilToInt(combat.BleedOutRemaining) + " 秒";
+        else if (dead)
+            _downedTimer.text = "你已阵亡 —— 观战队友，等待本局结束";
 
         bool canRevive = combat != null && !combat.IsDead && !combat.IsDowned && combat.ReviveTarget != null;
         if (_reviveHint.gameObject.activeSelf != canRevive)
             _reviveHint.gameObject.SetActive(canRevive);
 
 #if ENABLE_INPUT_SYSTEM
-        bool showScore = Keyboard.current != null && Keyboard.current.hKey.isPressed;
+        bool showScore = Keyboard.current != null && Keyboard.current.mKey.isPressed;
 #else
-        bool showScore = Input.GetKey(KeyCode.H);
+        bool showScore = Input.GetKey(KeyCode.M);
 #endif
         SetGroup(_scoreGroup, showScore);
         if (showScore) RefreshScoreboard(registry);

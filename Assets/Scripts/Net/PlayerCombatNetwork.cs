@@ -195,7 +195,7 @@ public class PlayerCombatNetwork : NetworkBehaviour
     {
         // 注意：不能用 _serverInitialized 守卫客户端——该标志只在服务器初始化时置位，
         // 客户端永远为 false，会把客户端所有射击请求静默吞掉（M2 实测踩坑，见 DEVLOG 坑 91）
-        if (!IsSpawned || _dead.Value) return;
+        if (!IsSpawned || _dead.Value || _downed.Value) return;
         if (IsServer)
         {
             if (!_serverInitialized) return;
@@ -209,7 +209,7 @@ public class PlayerCombatNetwork : NetworkBehaviour
     /// <summary>上报换弹请求（服务器计时并结算弹药）</summary>
     public void RequestReload()
     {
-        if (!IsSpawned || _dead.Value) return;
+        if (!IsSpawned || _dead.Value || _downed.Value) return;
         if (IsServer) { ServerBeginReload(); return; }
         if (!IsOwner) return;
         ReloadServerRpc();
@@ -218,7 +218,7 @@ public class PlayerCombatNetwork : NetworkBehaviour
     /// <summary>上报切枪请求（服务器改 NetworkVariable，全端据此换模型）</summary>
     public void RequestWeaponSwitch(int index)
     {
-        if (!IsSpawned || _dead.Value) return;
+        if (!IsSpawned || _dead.Value || _downed.Value) return;
         if (index < 0 || index >= SlotCount) return;
         if (IsServer) { ServerSwitchWeapon(index); return; }
         if (!IsOwner) return;
@@ -231,7 +231,7 @@ public class PlayerCombatNetwork : NetworkBehaviour
     /// </summary>
     public void RequestPickup(int pickupIndex)
     {
-        if (!IsSpawned || _dead.Value || pickupIndex < 0) return;
+        if (!IsSpawned || _dead.Value || _downed.Value || pickupIndex < 0) return;
         if (IsServer) { ServerPickup(pickupIndex); return; }
         if (!IsOwner) return;
         PickupServerRpc(pickupIndex);
@@ -240,7 +240,7 @@ public class PlayerCombatNetwork : NetworkBehaviour
     /// <summary>上报投掷手雷：方向由客户端相机算，生成与物理在服务器（M3）</summary>
     public void RequestThrowGrenade(Vector3 direction)
     {
-        if (!IsSpawned || _dead.Value) return;
+        if (!IsSpawned || _dead.Value || _downed.Value) return;
         if (IsServer) { ServerThrowGrenade(direction); return; }
         if (!IsOwner) return;
         ThrowGrenadeServerRpc(direction);
@@ -249,7 +249,7 @@ public class PlayerCombatNetwork : NetworkBehaviour
     /// <summary>上报使用医疗包（数量与回血量由服务器结算）</summary>
     public void RequestHeal()
     {
-        if (!IsSpawned || _dead.Value) return;
+        if (!IsSpawned || _dead.Value || _downed.Value) return;
         if (IsServer) { ServerHeal(); return; }
         if (!IsOwner) return;
         HealServerRpc();
@@ -298,7 +298,7 @@ public class PlayerCombatNetwork : NetworkBehaviour
     /// </summary>
     private void ServerResolveShot(Vector3 origin, Vector3 direction, ulong shooterClientId)
     {
-        if (!IsServer || !_serverInitialized || _dead.Value) return;
+        if (!IsServer || !_serverInitialized || _dead.Value || _downed.Value) return;
 
         // 反作弊最小集（M5 继续加固）：起点必须在自己身边、方向必须有效
         if ((origin - transform.position).sqrMagnitude > 36f) return;   // 6m 容差（覆盖复制位置滞后）
@@ -391,7 +391,7 @@ public class PlayerCombatNetwork : NetworkBehaviour
     /// <summary>服务器开始换弹：计时结束后一次性结算（客户端只播动画，不自行补弹）</summary>
     private void ServerBeginReload()
     {
-        if (!IsServer || !_serverInitialized || _dead.Value || _reloadRoutine != null) return;
+        if (!IsServer || !_serverInitialized || _dead.Value || _downed.Value || _reloadRoutine != null) return;
 
         int idx = Mathf.Clamp(_weaponIndex.Value, 0, SlotCount - 1);
         var data = GetWeaponData(idx);
@@ -426,7 +426,7 @@ public class PlayerCombatNetwork : NetworkBehaviour
     /// <summary>服务器切枪：改槽位并同步该槽弹药（切枪动画由各端在值变化时播）</summary>
     private void ServerSwitchWeapon(int index)
     {
-        if (!IsServer || !_serverInitialized || _dead.Value) return;
+        if (!IsServer || !_serverInitialized || _dead.Value || _downed.Value) return;
         if (index < 0 || index >= SlotCount) return;
         var data = GetWeaponData(index);
         if (data == null) return;
@@ -453,7 +453,7 @@ public class PlayerCombatNetwork : NetworkBehaviour
     /// </summary>
     private void ServerPickup(int pickupIndex)
     {
-        if (!IsServer || !_serverInitialized || _dead.Value) return;
+        if (!IsServer || !_serverInitialized || _dead.Value || _downed.Value) return;
 
         var registry = PickupRegistry.Instance;
         if (registry == null) return;
@@ -532,7 +532,7 @@ public class PlayerCombatNetwork : NetworkBehaviour
     /// <summary>服务器结算医疗包：耗一枚、回固定血量（回血量取 PlayerHealth 配置）</summary>
     private void ServerHeal()
     {
-        if (!IsServer || !_serverInitialized || _dead.Value) return;
+        if (!IsServer || !_serverInitialized || _dead.Value || _downed.Value) return;
 
         float max = _playerHealth != null ? _playerHealth.maxHealth : 100f;
         if (_health.Value >= max) return;
@@ -547,7 +547,7 @@ public class PlayerCombatNetwork : NetworkBehaviour
     /// <summary>服务器投掷手雷（M3：服务器生成 NetworkObject 并模拟物理，客户端插值跟随）</summary>
     private void ServerThrowGrenade(Vector3 direction)
     {
-        if (!IsServer || !_serverInitialized || _dead.Value) return;
+        if (!IsServer || !_serverInitialized || _dead.Value || _downed.Value) return;
         if (_grenades.Value <= 0) return;
         if (direction.sqrMagnitude < 0.25f) return;
 
@@ -627,7 +627,7 @@ public class PlayerCombatNetwork : NetworkBehaviour
 
         // D15：多人才有"倒地可救"——单人（1 人房）血量归零直接阵亡，保留单机原体验
         CancelReload();
-        bool hasTeammate = PlayerRegistry.Instance != null && PlayerRegistry.Instance.Players.Count > 1;
+        bool hasTeammate = HasLivingTeammate();
         if (hasTeammate) EnterDownedServer();
         else _dead.Value = true;
     }
@@ -655,7 +655,9 @@ public class PlayerCombatNetwork : NetworkBehaviour
         {
             if (!_downed.Value || _dead.Value) { _bleedOutRoutine = null; yield break; }
             remain -= Time.deltaTime;
-            _bleedOut.Value = Mathf.Max(0f, remain);
+            // 只在整秒变化时写（每帧写 30Hz 会把倒计时变成带宽热点）
+            float rounded = Mathf.Ceil(Mathf.Max(0f, remain));
+            if (!Mathf.Approximately(_bleedOut.Value, rounded)) _bleedOut.Value = rounded;
             yield return null;
         }
         _bleedOutRoutine = null;
@@ -757,13 +759,41 @@ public class PlayerCombatNetwork : NetworkBehaviour
         target.ServerReviveBy(rpcParams.Receive.SenderClientId);
     }
 
-    /// <summary>倒地状态变化（各端）：本人交出操控并锁回鼠标的时机由 GameManager 管</summary>
+    /// <summary>倒地状态变化（各端）：本人交出操控，被扶起后恢复（阵亡则保持禁用）</summary>
     private void HandleDownedChanged(bool previous, bool current)
     {
         if (!IsOwner) return;
         // 只有"游戏中"才改操控：暂停/结算期间由 GameManager 自己管脚本开关
         if (GameManager.Instance != null && GameManager.Instance.State == GameManager.GameState.Playing)
-            GameManager.Instance.SetScriptsEnabled(!current);
+            GameManager.Instance.SetScriptsEnabled(!current && !_dead.Value);
+    }
+
+    /// <summary>是否还有**未阵亡**的队友（阵亡的人救不了人，"倒地可救"才成立）</summary>
+    private bool HasLivingTeammate()
+    {
+        var registry = PlayerRegistry.Instance;
+        if (registry == null) return false;
+        foreach (var player in registry.Players)
+        {
+            if (player == null || player == _identity) continue;
+            var combat = player.Combat;
+            if (combat != null && !combat.IsDead) return true;
+        }
+        return false;
+    }
+
+    /// <summary>B4：末波胜利由服务器定案，广播给客户端呈现（GameOver 走复制状态自收敛，Victory 没有状态可依）</summary>
+    public void BroadcastVictory()
+    {
+        if (!IsServer || !IsSpawned) return;
+        VictoryRpc();
+    }
+
+    [Rpc(SendTo.NotServer)]
+    private void VictoryRpc()
+    {
+        if (GameManager.Instance != null)
+            GameManager.Instance.TriggerVictory();
     }
 
     // ============================================================
@@ -831,8 +861,13 @@ public class PlayerCombatNetwork : NetworkBehaviour
 
     private void HandleDeadChanged(bool previous, bool current)
     {
-        if (!current || _playerHealth == null) return;
-        _playerHealth.ApplyNetworkDeath();
+        if (!current) return;
+        if (_playerHealth != null) _playerHealth.ApplyNetworkDeath();
+
+        // B2：真死必须交出操控（倒地→放血死亡这条路径不会走 HandleDownedChanged）
+        if (IsOwner && GameManager.Instance != null &&
+            GameManager.Instance.State == GameManager.GameState.Playing)
+            GameManager.Instance.SetScriptsEnabled(false);
     }
 
     private void HandleWeaponIndexChanged(int previous, int current)

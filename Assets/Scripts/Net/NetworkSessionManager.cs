@@ -118,6 +118,8 @@ public class NetworkSessionManager : MonoBehaviour
 
     private void OnDestroy()
     {
+        if (Instance == this) Instance = null;   // 审查 S14：销毁后不留悬挂单例（重进游戏会重建）
+
         // 安全兜底：会话还在监听就关闭，避免端口监听残留
         if (_networkManager != null && _networkManager.IsListening)
             _networkManager.Shutdown();
@@ -295,9 +297,10 @@ public class NetworkSessionManager : MonoBehaviour
             try { key = System.Text.Encoding.UTF8.GetString(request.Payload); }
             catch { key = null; }
         }
-        // 长度兜底：非法/超长载荷一律退回本机键（不拒绝连接，避免误伤正常玩家）
+        // 长度兜底：非法/超长载荷退回"按 clientId 生成的临时键"。
+        // 注意不能用 LocalPlayerKey()——那是**主机自己**的键，会把主机快照错配给新客户端（审查 S2）
         if (string.IsNullOrEmpty(key) || key.Length > 64)
-            key = LocalPlayerKey();
+            key = "c:" + request.ClientNetworkId;
 
         _clientKeys[request.ClientNetworkId] = key;
         response.Approved = true;
@@ -418,6 +421,13 @@ public class NetworkSessionManager : MonoBehaviour
     }
 
     private void HandleClientDisconnected(ulong clientId)
+    {
+        // 清掉身份键表，避免长时间运行时字典无限增长（审查 S1）
+        _clientKeys.Remove(clientId);
+        HandleDisconnectInternal(clientId);
+    }
+
+    private void HandleDisconnectInternal(ulong clientId)
     {
         if (!IsRunning) _status = "Disconnected";
     }
